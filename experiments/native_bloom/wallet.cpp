@@ -59,14 +59,14 @@ Bytes encrypt(const Root& key,std::span<const uint8_t> nonce,std::span<const uin
       EVP_CIPHER_CTX_ctrl(ctx.get(),EVP_CTRL_AEAD_GET_TAG,AUTH,out.data()+plain.size())==1,"encrypt");
     return out;
 }
-std::optional<Bytes> decrypt(const Root& key,std::span<const uint8_t> nonce,std::span<const uint8_t> ad,std::span<const uint8_t> ct){
-    if(ct.size()!=BODY+AUTH)return {};
-    CCtx ctx(EVP_CIPHER_CTX_new(),EVP_CIPHER_CTX_free);Bytes p(BODY);int n=0,m=0;
+std::optional<Bytes> decrypt(const Root& key,std::span<const uint8_t> nonce,std::span<const uint8_t> ad,std::span<const uint8_t> ct,size_t size=BODY){
+    if(size>4096||ct.size()!=size+AUTH)return {};
+    CCtx ctx(EVP_CIPHER_CTX_new(),EVP_CIPHER_CTX_free);Bytes p(size);int n=0,m=0;
     bool ok=bool(ctx)&&EVP_DecryptInit_ex2(ctx.get(),EVP_aes_256_gcm(),key.data(),nonce.data(),nullptr)==1&&
       EVP_DecryptUpdate(ctx.get(),nullptr,&n,ad.data(),int(ad.size()))==1&&
-      EVP_DecryptUpdate(ctx.get(),p.data(),&n,ct.data(),BODY)==1&&
-      EVP_CIPHER_CTX_ctrl(ctx.get(),EVP_CTRL_AEAD_SET_TAG,AUTH,const_cast<uint8_t*>(ct.data()+BODY))==1&&
-      EVP_DecryptFinal_ex(ctx.get(),p.data()+n,&m)==1&&size_t(n+m)==BODY;
+      EVP_DecryptUpdate(ctx.get(),p.data(),&n,ct.data(),int(size))==1&&
+      EVP_CIPHER_CTX_ctrl(ctx.get(),EVP_CTRL_AEAD_SET_TAG,AUTH,const_cast<uint8_t*>(ct.data()+size))==1&&
+      EVP_DecryptFinal_ex(ctx.get(),p.data()+n,&m)==1&&size_t(n+m)==size;
     if(!ok){OPENSSL_cleanse(p.data(),p.size());return {};}return p;
 }
 Bytes opening_bytes(const Opening& o){
@@ -98,6 +98,55 @@ std::optional<Received> receive(const Suite& s,const View& v,const Issued& addre
         return Received{address.index,c,std::move(o)};
     }catch(...){return {};}
 }
+}
+namespace {
+constexpr size_t CONTACT_SIZE=1+64+PK+32, REQUEST_SIZE=1+CT+NONCE+8+AUTH, REPLY_SIZE=1+NONCE+8+ADDRESS+AUTH;
+PKey contact_key(const View& v){
+    auto d=derive(v.root,"reusable-contact-kem",v.chain,v.suite,0);
+    try{auto p=key_import(d,true);OPENSSL_cleanse(d.data(),d.size());return p;}catch(...){OPENSSL_cleanse(d.data(),d.size());throw;}
+}
+Bytes contact_ad(const Seed& chain,const Seed& suite,std::span<const uint8_t> kem){
+    Bytes b{'F','i','r','o','P','Q','/','c','o','n','t','a','c','t','/','1'};
+    append(b,chain);append(b,suite);append(b,kem);return b;
+}
+Bytes reply_ad(const Request& r){Bytes b{'F','i','r','o','P','Q','/','r','e','p','l','y','/','1'};append(b,r.chain);append(b,r.suite);append(b,checksum(r.wire));return b;}
+}
+Bytes encode_contact(const Contact& c){
+    need(nonzero(c.chain)&&nonzero(c.suite)&&c.kem_key.size()==PK,"contact");Bytes b{1};append(b,c.chain);append(b,c.suite);append(b,c.kem_key);append(b,checksum(b));return b;
+}
+Contact decode_contact(const Bytes& b){
+    need(b.size()==CONTACT_SIZE&&b[0]==1,"contact encoding");auto h=checksum(std::span<const uint8_t>(b).first(b.size()-32));
+    need(CRYPTO_memcmp(h.data(),b.data()+b.size()-32,32)==0,"contact checksum");Contact c;
+    std::copy_n(b.begin()+1,32,c.chain.begin());std::copy_n(b.begin()+33,32,c.suite.begin());c.kem_key.assign(b.begin()+65,b.end()-32);
+    (void)key_import(c.kem_key,false);(void)encode_contact(c);return c;
+}
+Request request_invoice(const Contact& c,Amount amount){
+    (void)encode_contact(c);need(amount>0&&amount<=MAX_AMOUNT,"amount");
+    auto pk=key_import(c.kem_key,false);PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,pk.get(),nullptr),EVP_PKEY_CTX_free);
+    Bytes kem(CT);Root ss{};size_t n=kem.size(),l=ss.size();
+    need(bool(ctx)&&EVP_PKEY_encapsulate_init(ctx.get(),nullptr)==1&&EVP_PKEY_encapsulate(ctx.get(),kem.data(),&n,ss.data(),&l)==1&&n==CT&&l==ss.size(),"encapsulate contact");
+    auto key=derive32(ss,"request-key",c.chain,c.suite,0);auto reply=derive32(ss,"reply-key",c.chain,c.suite,0);OPENSSL_cleanse(ss.data(),ss.size());
+    std::array<uint8_t,NONCE> nonce{};random(nonce);Bytes p;integer(p,amount,8);
+    auto sealed=encrypt(key,nonce,contact_ad(c.chain,c.suite,kem),p);OPENSSL_cleanse(key.data(),key.size());
+    Request r{{1},reply,amount,c.chain,c.suite};append(r.wire,kem);append(r.wire,nonce);append(r.wire,sealed);return r;
+}
+Contact Wallet::contact()const{auto k=contact_key(view());return {chain_,suite_.seed(),pub(k)};}
+Bytes Wallet::issue_invoice(const Bytes& wire,uint64_t fresh_index)const{
+    need(wire.size()==REQUEST_SIZE&&wire[0]==1,"request encoding");
+    auto sk=contact_key(view());auto kem=std::span<const uint8_t>(wire).subspan(1,CT);PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,sk.get(),nullptr),EVP_PKEY_CTX_free);
+    Root ss{};size_t n=ss.size();need(bool(ctx)&&EVP_PKEY_decapsulate_init(ctx.get(),nullptr)==1&&EVP_PKEY_decapsulate(ctx.get(),ss.data(),&n,kem.data(),kem.size())==1&&n==ss.size(),"request decapsulation");
+    auto key=derive32(ss,"request-key",chain_,suite_.seed(),0);auto reply=derive32(ss,"reply-key",chain_,suite_.seed(),0);OPENSSL_cleanse(ss.data(),ss.size());
+    auto p=decrypt(key,std::span<const uint8_t>(wire).subspan(1+CT,NONCE),contact_ad(chain_,suite_.seed(),kem),std::span<const uint8_t>(wire).subspan(1+CT+NONCE),8);
+    OPENSSL_cleanse(key.data(),key.size());need(bool(p),"request authentication");auto amount=read(*p);need(amount>0&&amount<=MAX_AMOUNT,"request amount");
+    Request r{wire,reply,amount,chain_,suite_.seed()};auto a=encode_address(address(fresh_index).address);append(*p,a);
+    std::array<uint8_t,NONCE> nonce{};random(nonce);auto sealed=encrypt(reply,nonce,reply_ad(r),*p);OPENSSL_cleanse(reply.data(),reply.size());OPENSSL_cleanse(r.response_key.data(),r.response_key.size());
+    Bytes out{1};append(out,nonce);append(out,sealed);return out;
+}
+Address accept_invoice(const Request& r,const Bytes& response){
+    need(response.size()==REPLY_SIZE&&response[0]==1&&r.wire.size()==REQUEST_SIZE,"response encoding");
+    auto p=decrypt(r.response_key,std::span<const uint8_t>(response).subspan(1,NONCE),reply_ad(r),std::span<const uint8_t>(response).subspan(1+NONCE),8+ADDRESS);
+    need(p&&read(std::span<const uint8_t>(*p).first(8))==r.amount,"response authentication/amount");
+    auto a=decode_address(Bytes(p->begin()+8,p->end()));need(a.chain==r.chain&&a.suite==r.suite,"response domain");return a;
 }
 Root new_root(){Root r{};random(r);return r;}
 Bytes encode_address(const Address& a){

@@ -7,6 +7,13 @@ namespace sparkpq::native_bloom::wallet {
 // Exported view root and issued public addresses permit scanning, not spending.
 using Root=std::array<uint8_t,32>;
 struct Address { Seed chain{}, suite{}; Coeffs key; Bytes kem_key; };
+// Interactive reusable contact address. Not a noninteractive stealth address.
+struct Contact { Seed chain{},suite{}; Bytes kem_key; };
+struct Request { Bytes wire; Root response_key{}; Amount amount{}; Seed chain{},suite{}; };
+Bytes encode_contact(const Contact&);
+Contact decode_contact(const Bytes&);
+Request request_invoice(const Contact&,Amount);
+Address accept_invoice(const Request&,const Bytes& response);
 struct Issued { uint64_t index{}; Address address; };
 struct View { Root root{}; Seed chain{}, suite{}; };
 struct Received { uint64_t index{}; Coin coin; Opening opening; };
@@ -20,6 +27,8 @@ class Wallet {
 public:
     Wallet(Root master,Seed chain,const Suite&);
     Issued address(uint64_t index) const;
+    Contact contact() const;
+    Bytes issue_invoice(const Bytes& request,uint64_t fresh_index)const;
     View view() const;
     std::optional<Received> scan(const Coin&,uint64_t index)const;
     Owned recover(const Received&)const;

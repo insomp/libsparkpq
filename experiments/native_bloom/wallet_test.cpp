@@ -8,6 +8,13 @@ namespace {unsigned checks=0;void check(bool b){if(!b)throw std::runtime_error("
 Seed seed(unsigned x){Seed s{};s[0]=uint8_t(x);s[1]=uint8_t(x>>8);s[2]=1;return s;}}
 int main(){try{
  Suite suite(seed(1));Wallet alice(seed(2),seed(3),suite),recovered(seed(2),seed(3),suite),bob(seed(4),seed(3),suite);
+ auto contact=decode_contact(encode_contact(bob.contact()));
+ auto req=request_invoice(contact,123456789);auto response=bob.issue_invoice(req.wire,100);
+ auto invoice=accept_invoice(req,response);check(invoice.key==bob.address(100).address.key);
+ auto req2=request_invoice(contact,123456789);auto response2=bob.issue_invoice(req2.wire,101);check(accept_invoice(req2,response2).key!=invoice.key);
+ bool wrong=false;try{(void)accept_invoice(req,response2);}catch(...){wrong=true;}check(wrong);
+ auto corrupted_request=req.wire;corrupted_request.back()^=1;wrong=false;try{(void)bob.issue_invoice(corrupted_request,102);}catch(...){wrong=true;}check(wrong);
+ auto payment=pay(suite,seed(3),invoice,123456789);check(bob.scan(payment.coin,100)->opening.amount==123456789);
  auto a=alice.address(42);auto b=alice.address(43);check(a.address.key!=b.address.key);
  check(a.address.kem_key!=b.address.kem_key);check(encode_address(a.address)==encode_address(recovered.address(42).address));
  auto decoded=decode_address(encode_address(a.address));auto p=pay(suite,seed(3),decoded,1234567890);

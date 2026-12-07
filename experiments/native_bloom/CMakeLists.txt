@@ -12,7 +12,7 @@ add_library(sparkpq_bloom_experiment STATIC
     "${BLOOM_GENERATED}/src/lrs.cpp"
     "${BLOOM_GENERATED}/src/arith.cpp"
     "${BLOOM_GENERATED}/src/shake.cpp"
-    native.cpp)
+    native.cpp carrier.cpp)
 target_include_directories(sparkpq_bloom_experiment PUBLIC "${BLOOM_GENERATED}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(sparkpq_bloom_experiment PUBLIC cxx_std_20)
 target_link_libraries(sparkpq_bloom_experiment PUBLIC Threads::Threads)
@@ -49,3 +49,9 @@ add_executable(sparkpq_bloom_scale scale.cpp)
 target_link_libraries(sparkpq_bloom_scale PRIVATE sparkpq_bloom_experiment)
 add_executable(sparkpq_bloom_funding_probe funding_probe.cpp)
 target_link_libraries(sparkpq_bloom_funding_probe PRIVATE sparkpq_bloom_experiment)
+
+add_executable(sparkpq_bloom_carrier_tool carrier_tool.cpp)
+target_link_libraries(sparkpq_bloom_carrier_tool PRIVATE sparkpq_bloom_experiment)
+add_executable(sparkpq_bloom_carrier_tests carrier_test.cpp)
+target_link_libraries(sparkpq_bloom_carrier_tests PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_carrier_tests COMMAND sparkpq_bloom_carrier_tests)
