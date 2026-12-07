@@ -10,9 +10,8 @@ its seed, chain identity and the public chain's notes; no preissued invoice book
 ## Construction
 
 Over the original BLOOM ring, let recipient master secret s consist of 16 binary
-polynomials, P=A0*s. Keep the original Set I master A/B blocks. Derive an independent
-two-row public mask matrix A1 with 40 binary polynomial columns and public tag blocks
-B1,B2. Domain-separate the entire offline suite from the existing one-time suite.
+polynomials, P=A0*s. Keep the original Set I master A block. Derive an independent
+two-row public mask matrix A1 with 40 binary polynomial columns. Domain-separate the entire offline suite from the existing one-time suite.
 
 The address contains P and a reusable ML-KEM-768 encapsulation key (separate incoming
 view root), chain and suite ID. The payer encapsulates to that key, derives a fresh
@@ -30,10 +29,16 @@ The naïve extension u=B0*s+B1*r is NOT used: two known payments allow their sen
 to subtract B1*r from candidate tags and compare the result. Instead bind a
 384-bit nonce N=SHAKE256(domain || suite || P',48) to the selected coin using six
 additional polynomial rows in the same BLOOM recursion. Compute the fixed-input
-keyed hash z=SHAKE256("FiroPQ/offline-tag/v1" || first256bits(s) || N,32).
-The tag remains a BLOOM linear map of a larger binary witness:
-u=B0*s+B1*r+B2*bits(z). The original linkability machinery is used, no alternative
-ring signature or unrelated selector. Secret z must be deterministic and correctly
+keyed hash z=SHAKE256("FiroPQ/offline-tag/v2" || first256bits(s) || N,32).
+The public tag is **only** the injectively packed 256-bit keyed-hash output z:
+for two rows of 64 coefficients, u_i[j]=z[(2*i)*64+j]+2*z[(2*i+1)*64+j].
+This is still a linear map B of the committed binary witness, but B has zero
+columns for the master secret and mask and the coefficients 1 and 2 on the
+four result polynomials. The upstream proof machinery verifies the tag relation;
+this changes the original random-B tag construction and requires a new security
+proof. No linear reusable master tag remains in the public output. Inversion
+of the packing reveals only z, which is intended to be public; collisions of
+tags are exactly collisions of z. Secret z must be deterministically and correctly
 derived inside the very same proof.
 
 The SHAKE256 circuit is expressed through sparse coefficient equations over binary
@@ -48,11 +53,15 @@ statement, not the upstream unchanged proof parameters.
 
 Offline send, recovery, independent view scan, note tamper tests, exact circuit
 evaluation against OpenSSL SHAKE256, and arbitrary-value proofs are covered by tests.
+An earlier version (with a linear master/mask term) passed the full 64-member
+proof benchmark at 655481 proof bytes, 6273 ms signing, 1447 ms verifying in
+FiroPQ CI 47829916218. The revised tag-only variant requires its own test result.
 The full 64-member augmented membership proof is an opt-in feasibility benchmark:
 `sparkpq_bloom_offline_tests --prove`. Check actual CI results before asserting
 successful full proving. No million-member claims for this suite.
 
-This design is intended to prevent the simple linear tag correlation attack, but
+This design eliminates the direct linear master-tag subtraction test by not
+publishing a master-tag term at all, but
 does not establish sender-unlinkability, anonymity, non-frameability or a concrete
 post-quantum security level. The public address leaks A0*s; keyed-hash security with
 that auxiliary information, multi-user KEM key privacy, mask distribution, expanded

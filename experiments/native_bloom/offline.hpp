@@ -7,6 +7,7 @@ using OfflineNonce=std::array<uint8_t,48>;
 class OfflineSuite {
 public:
     explicit OfflineSuite(Seed setup_seed);
+    static Seed suite_id(const Seed& setup_seed);
     const Seed& seed()const{return values_.seed();}
     const Suite& values()const{return values_;}
     bloom::KeyPair master(const Seed&)const;
@@ -19,8 +20,9 @@ public:
     Bytes sign_member(const std::vector<Coin>&,const SpendWitness&,const Input&,const Bytes&,const Seed&)const;
     bool verify_member(const std::vector<Coin>&,const Input&,const Bytes&)const;
 private:
+    friend struct OfflineProofTestAccess;
     Suite values_;
-    bloom::PolyVec A_mask_, B_;
+    bloom::PolyVec A_mask_;
     bloom::PublicParams parameters(std::vector<bloom::LinearConstraint>,size_t m)const;
     bloom::Ring ring(const std::vector<Coin>&,const bloom::Poly&)const;
 };

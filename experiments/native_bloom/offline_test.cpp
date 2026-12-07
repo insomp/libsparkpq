@@ -34,7 +34,7 @@ int main(int argc,char** argv){try{
  auto v=restored.view();auto view=scan_offline(s,v,p2.coin);check(view&&view->opening.amount==876543211);
  auto bad=p1.coin;bad.note.back()^=1;check(!restored.recover(bad));bad=p1.coin;bad.key=p2.coin.key;check(!restored.recover(bad));
  bad=p1.coin;bad.commitment[0]=(bad.commitment[0]+1)%bloom::P;check(!restored.recover(bad));
- check(s.tag(one->secret)!=s.tag(two->secret));check(s.tag(one->secret)==s.tag(restored.recover(p1.coin)->secret));
+ auto t1=s.tag(one->secret);check(std::all_of(t1.begin(),t1.end(),[](auto x){return x<=3;}));check(t1!=s.tag(two->secret));check(s.tag(one->secret)==s.tag(restored.recover(p1.coin)->secret));
  // The sender-known mask is not a spending witness: clear the recipient block.
  auto fake=one->secret;std::fill_n(fake.s.begin(),OFFLINE_BASE*bloom::D,0);check(s.public_key(fake)!=p1.coin.key);
  auto corrupted=encode_offline_address(a);corrupted.back()^=1;bool reject=false;try{(void)decode_offline_address(corrupted);}catch(...){reject=true;}check(reject);
@@ -42,7 +42,7 @@ int main(int argc,char** argv){try{
  Bytes msg{4,5,6};auto proof=s.values().prove_values({}, {p1.coin,p2.coin},1000000001,1,{p1.opening,p2.opening},msg,seed(8));
  check(s.values().verify_values({}, {p1.coin,p2.coin},1000000001,1,msg,proof));
  // Test keyed hash and complete witness against independent OpenSSL SHAKE256.
- auto key=seed(11);auto nonce=s.nonce(p1.coin.key);Bytes in{'F','i','r','o','P','Q','/','o','f','f','l','i','n','e','-','t','a','g','/','v','1'};
+ auto key=seed(11);auto nonce=s.nonce(p1.coin.key);Bytes in{'F','i','r','o','P','Q','/','o','f','f','l','i','n','e','-','t','a','g','/','v','2'};
  in.insert(in.end(),key.begin(),key.end());in.insert(in.end(),nonce.begin(),nonce.end());
  auto expected=openssl_hash(in);check(offline_circuit::hash(key,nonce)==expected);
  std::vector<uint8_t> prefix(256+384+256);put(prefix,0,key);put(prefix,256,nonce);
