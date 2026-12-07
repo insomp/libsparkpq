@@ -1,0 +1,32 @@
+#pragma once
+#include "native.hpp"
+#include <optional>
+
+namespace sparkpq::native_bloom::wallet {
+// Experimental one-time invoice addresses, not reusable stealth addresses.
+// Exported view root and issued public addresses permit scanning, not spending.
+using Root=std::array<uint8_t,32>;
+struct Address { Seed chain{}, suite{}; Coeffs key; Bytes kem_key; };
+struct Issued { uint64_t index{}; Address address; };
+struct View { Root root{}; Seed chain{}, suite{}; };
+struct Received { uint64_t index{}; Coin coin; Opening opening; };
+struct PaymentNote { Coin coin; Opening opening; };
+Root new_root();
+Bytes encode_address(const Address&);
+Address decode_address(const Bytes&);
+PaymentNote pay(const Suite&,const Seed& chain,const Address&,Amount);
+class Wallet {
+public:
+    Wallet(Root master,Seed chain,const Suite&);
+    Issued address(uint64_t index) const;
+    View view() const;
+    std::optional<Received> scan(const Coin&,uint64_t index)const;
+    Owned recover(const Received&)const;
+private:
+    Suite suite_; Seed chain_; Root spending_, viewing_;
+};
+// The caller supplies its authenticated issued-address book. Scan is bounded.
+// View keys disclose amounts and openings, and may facilitate transaction tracing.
+std::vector<Received> scan_view(const Suite&,const View&,const std::vector<Issued>&,
+                                const std::vector<Coin>&);
+}

@@ -12,7 +12,7 @@ using Seed=bloom::Seed;
 using Amount=uint64_t;
 using Coeffs=std::vector<uint16_t>;
 inline constexpr Amount MAX_AMOUNT=21000000ULL*100000000ULL;
-inline constexpr std::size_t R=24, MAX_ITEMS=2, MAX_RING=512;
+inline constexpr std::size_t R=24, MAX_ITEMS=2, MAX_RING=4096, MAX_COVER=2097152;
 struct Opening { Amount amount{}; bloom::PolyVec randomness; };
 struct Coin { Coeffs key; bloom::Poly commitment{}; Bytes note; };
 struct Owned { Coin coin; Opening opening; bloom::SecretKey secret; };

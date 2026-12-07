@@ -38,12 +38,12 @@ Poly eval(const PolyVec& m,const PolyVec& w,std::size_t row){Poly out{};for(std:
 void set(PolyVec& a,std::size_t cols,std::size_t row,std::size_t col,const Poly& v){a.at(row*cols+col)=v;}
 void rehash(PublicParams& pp){pp.Ah=to_ntt(pp.A);pp.Bh=to_ntt(pp.B);}
 Params custom(unsigned k,std::size_t n,std::size_t nB,std::size_t m){
-    require(k<=1&&n<=4&&nB<=2&&m>0&&m<=128,"experimental parameter bounds");
+    require(k<=5&&n<=4&&nB<=2&&m>0&&m<=128,"experimental parameter bounds");
     auto p=make_params(1,k,true);p.n=n;p.nB=nB;p.m=m;p.m1=m+k+1;
     // Formula from upstream, NOT a new security estimate.
     p.s1=1.2*140*std::sqrt(double(m*D+k+1));p.s3=std::sqrt(337.0)*std::sqrt(double(m*D+k+2));return p;
 }
-unsigned depth(std::size_t n){if(n==64)return 0;if(n==512)return 1;throw std::invalid_argument("requires exact 64 or 512 real coins");}
+unsigned depth(std::size_t n){for(unsigned k=0;k<=5;++k)if(n==(std::size_t(64)<<(3*k)))return k;throw std::invalid_argument("requires exact 64*8^k real coins (k<=5)");}
 bool add(Amount& a,Amount b){if(a>MAX_AMOUNT||b>MAX_AMOUNT-a)return false;a+=b;return true;}
 void put_coin(Bytes& a,const Coin& c){coeff_bytes(a,c.key);poly_bytes(a,c.commitment);field(a,c.note);}
 std::vector<Poly> refreshes(const SpendPQ& t){std::vector<Poly> out;for(const auto& i:t.inputs)out.push_back(i.refreshed);return out;}
@@ -206,7 +206,7 @@ Bytes LabPool::message(const MintPQ& tx)const{
     for(const auto& c:tx.coins){require(suite_.valid_coin(c),"coin");put_coin(b,c);}return b;
 }
 std::vector<Coin> LabPool::cover(const SpendPQ& tx)const{
-    require(tx.anchor==state_.tip&&(tx.cover_count==64||tx.cover_count==512)&&
+    require(tx.anchor==state_.tip&&(tx.cover_count==64||tx.cover_count==512||tx.cover_count==4096)&&
         tx.cover_start<=state_.coins.size()&&tx.cover_count<=state_.coins.size()-tx.cover_start,"cover window");
     auto start=state_.coins.begin()+static_cast<std::ptrdiff_t>(tx.cover_start);
     return {start,start+static_cast<std::ptrdiff_t>(tx.cover_count)};
@@ -243,9 +243,9 @@ Result LabPool::spend(State& next,const SpendPQ& t)const{
 }
 Result LabPool::connect(const Block& b){
     if(state_.height==std::numeric_limits<uint64_t>::max()||b.parent!=state_.tip||b.height!=state_.height+1||!nonzero(b.id)||b.id==b.parent)return Result::BadTip;
-    if(b.ops.size()>MAX_BLOCK_OPS||undo_.size()>=MAX_HISTORY)return Result::Limit;
+    if(b.ops.size()>MAX_BLOCK_OPS)return Result::Limit;
     try{auto next=state_;for(const auto& op:b.ops){auto r=std::visit([&](const auto& t){using T=std::decay_t<decltype(t)>;if constexpr(std::is_same_v<T,MintPQ>)return mint(next,t);else return spend(next,t);},op);if(r!=Result::Ok)return r;}
-        next.tip=b.id;next.height=b.height;undo_.push_back(state_);state_=std::move(next);return Result::Ok;
+        next.tip=b.id;next.height=b.height;undo_.push_back(state_);if(undo_.size()>MAX_HISTORY)undo_.erase(undo_.begin());state_=std::move(next);return Result::Ok;
     }catch(...){return Result::Invalid;}
 }
 Result LabPool::disconnect(const Seed& id){if(id!=state_.tip||undo_.empty())return Result::BadTip;state_=std::move(undo_.back());undo_.pop_back();return Result::Ok;}
