@@ -1,4 +1,5 @@
 #include "wallet.hpp"
+#include "carrier.hpp"
 #include "offline_circuit.hpp"
 #include <bloom/shake.h>
 #include <openssl/evp.h>
@@ -19,7 +20,7 @@ Seed openssl_hash(const Bytes& in){
 }
 }
 int main(int argc,char** argv){try{
- OfflineSuite s(seed(1));auto chain=seed(2);OfflineAddress a;
+ auto chain=seed(2);OfflineSuite s(carrier::setup_seed(chain,2));OfflineAddress a;
  {OfflineWallet offline_receiver(seed(3),chain,s);a=decode_offline_address(encode_offline_address(offline_receiver.address()));}
  // Receiver is destroyed. Sender has public address only, no request/reply.
  auto p1=pay_offline(s,chain,a,123456789),p2=pay_offline(s,chain,a,876543211);
@@ -56,10 +57,24 @@ int main(int argc,char** argv){try{
  std::cout<<"PASS "<<nchecks<<" offline addressing, SHAKE256 and exact circuit checks; circuit_bits="<<c.bits.size()<<" equations="<<c.equations.size()<<std::endl;
  if(argc==2&&std::string(argv[1])=="--prove"){
     std::vector<Coin> ring{p1.coin,p2.coin};for(unsigned i=2;i<64;++i){auto k=s.master(seed(100+i));auto o=s.values().blind(i+1,seed(200+i));ring.push_back({s.diversify(k.pk,seed(300+i)),s.values().commit(o),Bytes{1}});}
-    auto refresh=s.values().blind(one->opening.amount,seed(10));Input input{s.tag(one->secret),s.values().commit(refresh),{}};
-    auto start=std::chrono::steady_clock::now();input.proof=s.sign_member(ring,{0,*one,refresh},input,msg,seed(9));auto signed_at=std::chrono::steady_clock::now();
-    check(s.verify_member(ring,input,msg));auto verified_at=std::chrono::steady_clock::now();
-    check(!s.verify_member(ring,input,Bytes{4,5,7}));std::cout<<"PASS genuine offline 64-member BLOOM proof bytes="<<input.proof.size()
+    namespace pc=carrier;
+    pc::State state;state.value=1000000000;for(unsigned i=2;i<64;++i)state.value+=i+1;
+    for(auto& c:ring)state.coins.push_back({c.key,c.commitment,Bytes{1}});
+    pc::Context context{chain,{seed(999)},0,false};
+    auto p3=pay_offline(s,chain,a,one->opening.amount-10000);
+    auto refresh=s.values().blind(one->opening.amount,seed(10));SpendPQ spend;spend.anchor=pc::root(chain,state,2);spend.fee=10000;
+    spend.inputs={{s.tag(one->secret),s.values().commit(refresh),{}}};spend.coins={p3.coin};
+    pc::Transition tx{state,spend,2};auto bound=pc::message(context,tx);
+    auto start=std::chrono::steady_clock::now();spend.inputs[0].proof=s.sign_member(ring,{0,*one,refresh},spend.inputs[0],bound,seed(9));auto signed_at=std::chrono::steady_clock::now();
+    check(s.verify_member(ring,spend.inputs[0],bound));auto verified_at=std::chrono::steady_clock::now();
+    check(!s.verify_member(ring,spend.inputs[0],Bytes{4,5,7}));
+    spend.value_proof=s.values().prove_values({spend.inputs[0].refreshed},spend.coins,0,10000,{refresh,p3.opening},bound,seed(12));tx.op=spend;
+    auto wire=pc::encode(tx);auto decoded=pc::decode(wire);check(decoded.version==2&&pc::encode(decoded)==wire);
+    auto after=pc::apply(s,context,decoded);check(after.value==state.value-10000&&after.tags.contains(spend.inputs[0].tag)&&after.coins.size()==65);
+    check(pc::root(chain,after,2)!=pc::root(chain,after,1));auto replay=tx;replay.before=after;std::get<SpendPQ>(replay.op).anchor=pc::root(chain,after,2);
+    bool denied=false;try{(void)pc::apply(s,context,replay);}catch(...){denied=true;}check(denied);
+    check(restored.recover(p3.coin)->opening.amount==one->opening.amount-10000);
+    std::cout<<"PASS genuine offline 64-member BLOOM proof bytes="<<spend.inputs[0].proof.size()<<" carrier_payload_bytes="<<wire.size()
        <<" sign_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(signed_at-start).count()
        <<" verify_ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(verified_at-signed_at).count()<<std::endl;
  }

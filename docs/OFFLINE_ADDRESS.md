@@ -76,3 +76,13 @@ width formulas and ABDLOP parameters are not validated for these dimensions.
 Proof sizes may exceed Firo's current payload limits. Do not enable this mode in
 native consensus before independent cryptographic review and a new wire/activation
 design. Never real funds.
+
+## Isolated-node feasibility wire
+Carrier v2 uses distinct root, setup, funding and message domains; old proofs
+and address versions cannot be mixed. It authenticates the same bounded 128-coin
+state and 64-member cover as the original carrier, but allows at most 900000
+payload bytes and 800000 proof bytes. New notes must be version 2 and 1317 bytes.
+Key and 384-bit nonce uniqueness are checked globally in this bounded state.
+A native regtest node must separately permit the larger payload and block weight;
+no public network limits should change. This is a disposable-regtest-only
+feasibility path, not a production activation design.
