@@ -39,5 +39,34 @@ int main(){try{
  auto redeem=bob.spend(pool,{*got},{},{{999999999,Bytes{0x51}}},1,2,64);
  check(pool.connect({seed(991),pool.tip(),pool.height()+1,{redeem}})==Result::Ok);
  check(pool.disconnect(seed(991))==Result::Ok);check(!pool.spent(redeem.inputs.front().tag));
+ // Offline split-witness experiment; recipient not required during pay.
+ Suite offline(seed(1),true);check(offline.seed()!=suite.seed());
+ Wallet cold(seed(5),seed(3),offline),restored(seed(5),seed(3),offline),other(seed(6),seed(3),offline);
+ auto reusable=cold.address(0);auto encoded=encode_address(reusable.address);
+ auto offline_address=decode_address(encoded);check(offline_address.reusable);
+ auto x=pay(offline,seed(3),offline_address,101);auto y=pay(offline,seed(3),offline_address,202);
+ check(x.coin.key!=y.coin.key&&x.coin.key!=offline_address.key&&y.coin.key!=offline_address.key);
+ check(x.coin.note.size()==1349&&y.coin.note.size()==1349);
+ auto rx=restored.scan(x.coin,0),ry=restored.scan(y.coin,0);
+ check(rx&&ry&&rx->opening.amount==101&&ry->opening.amount==202);
+ check(!other.scan(x.coin,0)&&!restored.scan(x.coin,1));
+ check(scan_view(offline,cold.view(),{reusable},{x.coin,y.coin}).size()==2);
+ auto ox=restored.recover(*rx),oy=restored.recover(*ry);
+ check(offline.public_key(ox.secret)==x.coin.key&&offline.public_key(oy.secret)==y.coin.key);
+ check(offline.tag(ox.secret)!=offline.tag(oy.secret));
+ auto malformed=x.coin;malformed.note.back()^=1;check(!restored.scan(malformed,0));
+ // Real native proof for a recovered one-time key.
+ std::vector<Coin> offline_ring{x.coin,y.coin};
+ for(unsigned i=2;i<64;++i)offline_ring.push_back(offline.coin(i+1,seed(4000+i),seed(5000+i),Bytes{1}).coin);
+ auto ro=offline.blind(101,seed(6000));Input si{offline.tag(ox.secret),offline.commit(ro),{}};
+ si.proof=offline.sign_member(offline_ring,{0,ox,ro},si,msg,seed(6001));
+ check(offline.verify_member(offline_ring,si,msg));
+ // Known limitation: payer can normalize tags for payments whose masks it knows.
+ // Test this attack explicitly; do not mistake the experiment for Spark privacy.
+ auto normalize=[&](const Owned& o,const Seed& mask){
+    auto t=offline.tag(o.secret),m=offline.tag(offline.offline_mask(mask));
+    for(size_t i=0;i<t.size();++i)t[i]=uint16_t((uint32_t(t[i])+bloom::P-m[i])%bloom::P);
+    return t;};
+ check(normalize(ox,rx->mask)==normalize(oy,ry->mask));
  std::cout<<"PASS "<<checks<<" wallet checks, genuine recovered-key BLOOM spend proof\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

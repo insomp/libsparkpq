@@ -60,13 +60,14 @@ Bytes encrypt(const Root& key,std::span<const uint8_t> nonce,std::span<const uin
     return out;
 }
 std::optional<Bytes> decrypt(const Root& key,std::span<const uint8_t> nonce,std::span<const uint8_t> ad,std::span<const uint8_t> ct){
-    if(ct.size()!=BODY+AUTH)return {};
-    CCtx ctx(EVP_CIPHER_CTX_new(),EVP_CIPHER_CTX_free);Bytes p(BODY);int n=0,m=0;
+    if(ct.size()!=BODY+AUTH&&ct.size()!=BODY+32+AUTH)return {};
+    const auto length=ct.size()-AUTH;
+    CCtx ctx(EVP_CIPHER_CTX_new(),EVP_CIPHER_CTX_free);Bytes p(length);int n=0,m=0;
     bool ok=bool(ctx)&&EVP_DecryptInit_ex2(ctx.get(),EVP_aes_256_gcm(),key.data(),nonce.data(),nullptr)==1&&
       EVP_DecryptUpdate(ctx.get(),nullptr,&n,ad.data(),int(ad.size()))==1&&
-      EVP_DecryptUpdate(ctx.get(),p.data(),&n,ct.data(),BODY)==1&&
-      EVP_CIPHER_CTX_ctrl(ctx.get(),EVP_CTRL_AEAD_SET_TAG,AUTH,const_cast<uint8_t*>(ct.data()+BODY))==1&&
-      EVP_DecryptFinal_ex(ctx.get(),p.data()+n,&m)==1&&size_t(n+m)==BODY;
+      EVP_DecryptUpdate(ctx.get(),p.data(),&n,ct.data(),int(length))==1&&
+      EVP_CIPHER_CTX_ctrl(ctx.get(),EVP_CTRL_AEAD_SET_TAG,AUTH,const_cast<uint8_t*>(ct.data()+length))==1&&
+      EVP_DecryptFinal_ex(ctx.get(),p.data()+n,&m)==1&&size_t(n+m)==length;
     if(!ok){OPENSSL_cleanse(p.data(),p.size());return {};}return p;
 }
 Bytes opening_bytes(const Opening& o){
@@ -83,7 +84,9 @@ bool address_shape(const Address& a){return nonzero(a.chain)&&nonzero(a.suite)&&
 Bytes checksum(std::span<const uint8_t> b){Bytes out(32);unsigned n=0;need(EVP_Digest(b.data(),b.size(),out.data(),&n,EVP_sha256(),nullptr)==1&&n==32,"hash");return out;}
 std::optional<Received> receive(const Suite& s,const View& v,const Issued& address,const Coin& c){
     if(v.suite!=s.seed()||address.address.chain!=v.chain||address.address.suite!=v.suite||
-      address.address.key!=c.key||!s.valid_coin(c)||c.note.size()!=NOTE||c.note[0]!=1)return {};
+      address.address.reusable!=s.offline_experiment()||
+      (!address.address.reusable&&address.address.key!=c.key)||!s.valid_coin(c)||
+      c.note.size()!=NOTE+(address.address.reusable?32:0)||c.note[0]!=(address.address.reusable?2:1))return {};
     try{
         auto sk=view_key(v,address.index);if(pub(sk)!=address.address.kem_key)return {};
         auto kem=std::span<const uint8_t>(c.note).subspan(1,CT);
@@ -93,21 +96,24 @@ std::optional<Received> receive(const Suite& s,const View& v,const Issued& addre
         auto key=aead_key(ss,v.chain,v.suite);OPENSSL_cleanse(ss.data(),ss.size());
         auto p=decrypt(key,std::span<const uint8_t>(c.note).subspan(1+CT,NONCE),aad(v.chain,v.suite,c,kem),std::span<const uint8_t>(c.note).subspan(1+CT+NONCE));
         OPENSSL_cleanse(key.data(),key.size());if(!p)return {};
-        auto o=opening(*p);OPENSSL_cleanse(p->data(),p->size());
+        auto o=opening(std::span<const uint8_t>(*p).first(BODY));Seed mask{};
+        if(address.address.reusable)std::copy_n(p->begin()+BODY,32,mask.begin());
+        OPENSSL_cleanse(p->data(),p->size());
         if(s.commit(o)!=c.commitment)return {};
-        return Received{address.index,c,std::move(o)};
+        if(address.address.reusable&&s.masked_key(address.address.key,mask)!=c.key)return {};
+        return Received{address.index,c,std::move(o),mask};
     }catch(...){return {};}
 }
 }
 Root new_root(){Root r{};random(r);return r;}
 Bytes encode_address(const Address& a){
-    need(address_shape(a),"address");Bytes b{1};append(b,a.chain);append(b,a.suite);
+    need(address_shape(a),"address");Bytes b{uint8_t(a.reusable?2:1)};append(b,a.chain);append(b,a.suite);
     for(auto c:a.key)integer(b,c,2);append(b,a.kem_key);auto h=checksum(b);append(b,h);return b;
 }
 Address decode_address(const Bytes& b){
-    need(b.size()==ADDRESS&&b[0]==1,"address size/version");auto h=checksum(std::span<const uint8_t>(b).first(b.size()-32));
+    need(b.size()==ADDRESS&&(b[0]==1||b[0]==2),"address size/version");auto h=checksum(std::span<const uint8_t>(b).first(b.size()-32));
     need(CRYPTO_memcmp(h.data(),b.data()+b.size()-32,32)==0,"address checksum");
-    Address a;std::copy_n(b.begin()+1,32,a.chain.begin());std::copy_n(b.begin()+33,32,a.suite.begin());
+    Address a;a.reusable=b[0]==2;std::copy_n(b.begin()+1,32,a.chain.begin());std::copy_n(b.begin()+33,32,a.suite.begin());
     for(size_t i=0;i<KEY;++i)a.key.push_back(uint16_t(read(std::span<const uint8_t>(b).subspan(65+2*i,2))));
     a.kem_key.assign(b.begin()+65+2*KEY,b.end()-32);need(address_shape(a),"address encoding");
     (void)key_import(a.kem_key,false);return a;
@@ -120,38 +126,53 @@ Wallet::Wallet(Root master,Seed chain,const Suite& suite):suite_(suite),chain_(c
 View Wallet::view()const{return {viewing_,chain_,suite_.seed()};}
 Issued Wallet::address(uint64_t i)const{
     auto seed=derive32(spending_,"coin-key",chain_,suite_.seed(),i);
-    auto dummy=derive32(spending_,"address-unused-blind",chain_,suite_.seed(),i);
-    auto owned=suite_.coin(1,seed,dummy,Bytes{1});OPENSSL_cleanse(seed.data(),seed.size());OPENSSL_cleanse(dummy.data(),dummy.size());
-    auto k=view_key(view(),i);return {i,{chain_,suite_.seed(),std::move(owned.coin.key),pub(k)}};
+    Coeffs key;
+    if(suite_.offline_experiment())key=suite_.public_key(suite_.offline_recipient(seed));
+    else{
+        auto dummy=derive32(spending_,"address-unused-blind",chain_,suite_.seed(),i);
+        key=suite_.coin(1,seed,dummy,Bytes{1}).coin.key;OPENSSL_cleanse(dummy.data(),dummy.size());
+    }
+    OPENSSL_cleanse(seed.data(),seed.size());
+    auto k=view_key(view(),i);return {i,{chain_,suite_.seed(),std::move(key),pub(k),suite_.offline_experiment()}};
 }
 PaymentNote pay(const Suite& s,const Seed& chain,const Address& a,Amount amount){
-    need(address_shape(a)&&a.chain==chain&&a.suite==s.seed(),"wrong address domain");
+    need(address_shape(a)&&a.chain==chain&&a.suite==s.seed()&&a.reusable==s.offline_experiment(),"wrong address domain");
     auto rnd=new_root();auto o=s.blind(amount,rnd);OPENSSL_cleanse(rnd.data(),rnd.size());
-    Coin c{a.key,s.commit(o),{}};auto pk=key_import(a.kem_key,false);
+    Seed mask{};Coeffs output_key=a.key;
+    if(a.reusable){mask=new_root();output_key=s.masked_key(a.key,mask);}
+    Coin c{std::move(output_key),s.commit(o),{}};auto pk=key_import(a.kem_key,false);
     PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,pk.get(),nullptr),EVP_PKEY_CTX_free);
     Bytes kem(CT);Root ss{};size_t n=kem.size(),l=ss.size();
     need(bool(ctx)&&EVP_PKEY_encapsulate_init(ctx.get(),nullptr)==1&&EVP_PKEY_encapsulate(ctx.get(),kem.data(),&n,ss.data(),&l)==1&&n==CT&&l==ss.size(),"encapsulate");
     Root key=aead_key(ss,chain,s.seed());OPENSSL_cleanse(ss.data(),ss.size());std::array<uint8_t,NONCE> nonce{};random(nonce);
-    auto p=opening_bytes(o);auto sealed=encrypt(key,nonce,aad(chain,s.seed(),c,kem),p);OPENSSL_cleanse(key.data(),key.size());OPENSSL_cleanse(p.data(),p.size());
-    c.note={1};append(c.note,kem);append(c.note,nonce);append(c.note,sealed);need(s.valid_coin(c),"output");return {std::move(c),std::move(o)};
+    auto p=opening_bytes(o);if(a.reusable)append(p,mask);OPENSSL_cleanse(mask.data(),mask.size());
+    auto sealed=encrypt(key,nonce,aad(chain,s.seed(),c,kem),p);OPENSSL_cleanse(key.data(),key.size());OPENSSL_cleanse(p.data(),p.size());
+    c.note={uint8_t(a.reusable?2:1)};append(c.note,kem);append(c.note,nonce);append(c.note,sealed);need(s.valid_coin(c),"output");return {std::move(c),std::move(o)};
 }
 std::optional<Received> Wallet::scan(const Coin& c,uint64_t i)const{return receive(suite_,view(),address(i),c);}
 Owned Wallet::recover(const Received& r)const{
-    auto seed=derive32(spending_,"coin-key",chain_,suite_.seed(),r.index);
-    auto dummy=derive32(spending_,"address-unused-blind",chain_,suite_.seed(),r.index);
-    auto own=suite_.coin(1,seed,dummy,Bytes{1});OPENSSL_cleanse(seed.data(),seed.size());OPENSSL_cleanse(dummy.data(),dummy.size());
     auto checked=scan(r.coin,r.index);
-    need(checked&&checked->opening.amount==r.opening.amount&&checked->opening.randomness==r.opening.randomness&&own.coin.key==r.coin.key,"invalid received opening");
-    return {r.coin,r.opening,std::move(own.secret)};
+    need(checked&&checked->opening.amount==r.opening.amount&&checked->opening.randomness==r.opening.randomness&&checked->mask==r.mask,"invalid received opening");
+    auto seed=derive32(spending_,"coin-key",chain_,suite_.seed(),r.index);
+    bloom::SecretKey secret;
+    if(suite_.offline_experiment())secret=suite_.offline_recover(seed,checked->mask);
+    else{
+        auto dummy=derive32(spending_,"address-unused-blind",chain_,suite_.seed(),r.index);
+        secret=suite_.coin(1,seed,dummy,Bytes{1}).secret;OPENSSL_cleanse(dummy.data(),dummy.size());
+    }
+    OPENSSL_cleanse(seed.data(),seed.size());
+    need(suite_.public_key(secret)==r.coin.key,"invalid recovered key");
+    return {r.coin,r.opening,std::move(secret)};
 }
 MintPQ Wallet::mint(const LabPool& pool,const Seed& funding,Amount value,Amount fee,const std::vector<Recipient>& recipients)const{
     need(pool.chain()==chain_&&pool.suite_seed()==suite_.seed()&&pool.funding_available(funding),"wrong pool/funding");
     need(!recipients.empty()&&recipients.size()<=MAX_ITEMS&&value>fee&&value<=MAX_AMOUNT,"mint limits");
     Amount sum=fee;MintPQ t{funding,fee,{},{}};std::vector<Opening> openings;std::set<Coeffs> keys;
     for(const auto& r:recipients){
-        need(r.amount>0&&r.amount<=value-sum&&keys.insert(r.address.key).second,"mint value/duplicate key");
-        need(std::none_of(pool.ring().begin(),pool.ring().end(),[&](const Coin& c){return c.key==r.address.key;}),"already used invoice");
-        sum+=r.amount;auto note=pay(suite_,chain_,r.address,r.amount);t.coins.push_back(std::move(note.coin));openings.push_back(std::move(note.opening));
+        need(r.amount>0&&r.amount<=value-sum,"mint value");
+        sum+=r.amount;auto note=pay(suite_,chain_,r.address,r.amount);
+        need(keys.insert(note.coin.key).second&&std::none_of(pool.ring().begin(),pool.ring().end(),[&](const Coin& c){return c.key==note.coin.key;}),"already used output key");
+        t.coins.push_back(std::move(note.coin));openings.push_back(std::move(note.opening));
     }
     need(sum==value,"mint balance");auto rng=new_root();
     t.value_proof=suite_.prove_values({},t.coins,value,fee,openings,pool.message(t),rng);OPENSSL_cleanse(rng.data(),rng.size());return t;
@@ -176,9 +197,10 @@ SpendPQ Wallet::spend(const LabPool& pool,const std::vector<Received>& received,
     }
     for(const auto& e:exits){need(e.amount>0&&e.amount<=MAX_AMOUNT-output_total&&!e.script.empty()&&e.script.size()<=1024,"exit");output_total+=e.amount;}
     for(const auto& r:recipients){
-        need(r.amount>0&&r.amount<=MAX_AMOUNT-output_total&&keys.insert(r.address.key).second,"output value/duplicate key");
-        need(std::none_of(pool.ring().begin(),pool.ring().end(),[&](const Coin& c){return c.key==r.address.key;}),"already used invoice");
-        output_total+=r.amount;auto note=pay(suite_,chain_,r.address,r.amount);t.coins.push_back(std::move(note.coin));openings.push_back(std::move(note.opening));
+        need(r.amount>0&&r.amount<=MAX_AMOUNT-output_total,"output value");
+        output_total+=r.amount;auto note=pay(suite_,chain_,r.address,r.amount);
+        need(keys.insert(note.coin.key).second&&std::none_of(pool.ring().begin(),pool.ring().end(),[&](const Coin& c){return c.key==note.coin.key;}),"already used output key");
+        t.coins.push_back(std::move(note.coin));openings.push_back(std::move(note.opening));
     }
     need(input_total==output_total,"spend balance");const auto msg=pool.message(t);
     for(std::size_t i=0;i<witnesses.size();++i){auto rng=new_root();t.inputs[i].proof=suite_.sign_member(ring,witnesses[i],t.inputs[i],msg,rng);OPENSSL_cleanse(rng.data(),rng.size());}
@@ -187,6 +209,12 @@ SpendPQ Wallet::spend(const LabPool& pool,const std::vector<Received>& received,
 }
 std::vector<Received> scan_view(const Suite& s,const View& v,const std::vector<Issued>& book,const std::vector<Coin>& coins){
     need(book.size()<=65536&&coins.size()<=65536&&v.suite==s.seed(),"scan bound");
+    if(s.offline_experiment()){
+        need(book.empty()||coins.size()<=65536/book.size(),"offline trial-decryption bound");
+        std::vector<Received> out;for(const auto& c:coins)for(const auto& a:book)
+            if(auto r=receive(s,v,a,c)){out.push_back(std::move(*r));break;}
+        return out;
+    }
     std::map<Coeffs,const Issued*> index;for(const auto& a:book)need(index.emplace(a.address.key,&a).second,"duplicate issued key");
     std::vector<Received> out;for(const auto& c:coins){auto i=index.find(c.key);if(i!=index.end())if(auto r=receive(s,v,*i->second,c))out.push_back(std::move(*r));}return out;
 }

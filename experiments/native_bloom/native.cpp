@@ -124,7 +124,10 @@ Seed funding_id(const Seed& chain,const Seed& txid,uint32_t vout){
     require(nonzero(chain)&&nonzero(txid),"funding outpoint domain");
     Bytes b{'P','Q','F',1};append(b,chain);append(b,txid);number(b,vout,4);return hash(b);
 }
-Suite::Suite(Seed setup_seed):seed_(setup_seed),base_(bloom::setup(bloom::make_params(1,0,true),setup_seed)){
+Suite::Suite(Seed setup_seed,bool offline_experiment):
+    seed_(offline_experiment?hash(domain("FiroPQ/offline-split/experimental/v2",setup_seed)):setup_seed),
+    offline_(offline_experiment),
+    base_(bloom::setup(offline_?custom(0,2,2,key_columns()):bloom::make_params(1,0,true),seed_)){
     require(nonzero(seed_),"zero setup seed");
     bloom::Shake128 x(domain("FiroPQ/value-matrix/experimental/v1",seed_));
     H_.resize(R);for(auto& h:H_)for(auto& a:h)a=x.uniform_mod(bloom::P);
@@ -145,13 +148,43 @@ Owned Suite::coin(Amount amount,const Seed& key_seed,const Seed& blind_seed,Byte
 bool Suite::valid_coin(const Coin& c)const{
     return residues(c.key,KEY_ROWS*bloom::D)&&std::any_of(c.key.begin(),c.key.end(),[](auto x){return x!=0;})&&canonical(c.commitment)&&!c.note.empty()&&c.note.size()<=4096;
 }
+Coeffs Suite::public_key(const bloom::SecretKey& s)const{
+    auto w=binary_polys(s,key_columns());Coeffs out;
+    for(std::size_t i=0;i<KEY_ROWS;++i){auto p=eval(base_.A,w,i);for(auto x:p)out.push_back(uint16_t(x));}return out;
+}
+bloom::SecretKey Suite::offline_recipient(const Seed& seed)const{
+    require(offline_&&nonzero(seed),"offline recipient suite/seed");
+    bloom::Shake128 x(domain("FiroPQ/offline-recipient/v2",seed));
+    bloom::SecretKey s;s.s.resize(key_columns()*bloom::D);
+    for(std::size_t i=0;i<KEY*bloom::D;++i)s.s[i]=uint8_t(x.uniform_mod(2));
+    require(std::any_of(s.s.begin(),s.s.end(),[](auto a){return a!=0;}),"zero recipient witness");return s;
+}
+bloom::SecretKey Suite::offline_mask(const Seed& seed)const{
+    require(offline_&&nonzero(seed),"offline mask suite/seed");
+    bloom::Shake128 x(domain("FiroPQ/offline-mask/v2",seed));
+    bloom::SecretKey s;s.s.resize(key_columns()*bloom::D);
+    for(std::size_t i=KEY*bloom::D;i<s.s.size();++i)s.s[i]=uint8_t(x.uniform_mod(2));
+    require(std::any_of(s.s.begin(),s.s.end(),[](auto a){return a!=0;}),"zero mask witness");return s;
+}
+Coeffs Suite::masked_key(const Coeffs& recipient,const Seed& mask)const{
+    require(residues(recipient,KEY_ROWS*bloom::D)&&
+      std::any_of(recipient.begin(),recipient.end(),[](auto a){return a!=0;}),"recipient key");
+    auto out=public_key(offline_mask(mask));
+    for(std::size_t i=0;i<out.size();++i)out[i]=mod(int64_t(out[i])+recipient[i]);
+    return out;
+}
+bloom::SecretKey Suite::offline_recover(const Seed& recipient,const Seed& mask)const{
+    auto s=offline_recipient(recipient);auto r=offline_mask(mask);
+    for(std::size_t i=0;i<s.s.size();++i)s.s[i]|=r.s[i];
+    return s;
+}
 Coeffs Suite::tag(const bloom::SecretKey& s)const{
-    auto w=binary_polys(s,KEY);Coeffs out;
+    auto w=binary_polys(s,key_columns());Coeffs out;
     for(std::size_t i=0;i<KEY_ROWS;++i){auto p=eval(base_.B,w,i);for(auto x:p)out.push_back(uint16_t(x));}return out;
 }
 bloom::PublicParams Suite::member_params(unsigned k)const{
     using namespace bloom;
-    const std::size_t m=KEY+1+2*R;
+    const std::size_t KEY=key_columns(), m=KEY+1+2*R;
     auto pp=setup(custom(k,4,2,m),seed_);pp.experimental=true;pp.A.assign(4*m,Poly{});pp.B.assign(2*m,Poly{});
     // Original Set I key/tag matrices unchanged; extra witness coefficients
     // do not affect the tag. Two extra rows prove old and refreshed commitment
@@ -175,7 +208,7 @@ Bytes Suite::sign_member(const std::vector<Coin>& coins,const SpendWitness& w,co
     require(w.index<coins.size()&&w.owner.coin.key==coins[w.index].key&&w.owner.coin.commitment==coins[w.index].commitment,"owner mismatch");
     require(w.owner.opening.amount==w.refreshed.amount&&commit(w.owner.opening)==coins[w.index].commitment&&commit(w.refreshed)==in.refreshed&&tag(w.owner.secret)==in.tag,"same-value opening");
     const auto k=depth(coins.size());auto pp=member_params(k);auto ring=member_ring(coins,in.refreshed,k);
-    auto s=binary_polys(w.owner.secret,KEY);s.push_back(bits(w.refreshed.amount-1));
+    auto s=binary_polys(w.owner.secret,key_columns());s.push_back(bits(w.refreshed.amount-1));
     s.insert(s.end(),w.owner.opening.randomness.begin(),w.owner.opening.randomness.end());s.insert(s.end(),w.refreshed.randomness.begin(),w.refreshed.randomness.end());
     for(std::size_t row=0;row<4;++row){auto p=eval(pp.A,s,row);for(std::size_t j=0;j<bloom::D;++j)require(p[j]==ring.coeffs[w.index*ring.nd+row*bloom::D+j],"membership relation");}
     auto sig=bloom::sign(pp,ring,bloom::ring_digest(ring),w.index,flatten(s),msg,rnd);

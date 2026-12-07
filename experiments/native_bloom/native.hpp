@@ -29,7 +29,15 @@ struct SpendPQ {
 struct SpendWitness { std::size_t index{}; Owned owner; Opening refreshed; };
 class Suite {
 public:
-    explicit Suite(Seed setup_seed);
+    explicit Suite(Seed setup_seed,bool offline_experiment=false);
+    bool offline_experiment()const{return offline_;}
+    std::size_t key_columns()const{return offline_?56:16;}
+    // Experimental split binary witness; never enable for real funds.
+    bloom::SecretKey offline_recipient(const Seed&)const;
+    bloom::SecretKey offline_mask(const Seed&)const;
+    Coeffs public_key(const bloom::SecretKey&)const;
+    Coeffs masked_key(const Coeffs&,const Seed&)const;
+    bloom::SecretKey offline_recover(const Seed& recipient,const Seed& mask)const;
     Owned coin(Amount, const Seed& key_seed, const Seed& blind_seed, Bytes note) const;
     Opening blind(Amount,const Seed&) const;
     bloom::Poly commit(const Opening&) const;
@@ -45,6 +53,7 @@ public:
     const Seed& seed()const{return seed_;}
 private:
     Seed seed_;
+    bool offline_;
     bloom::PublicParams base_;
     bloom::PolyVec H_;
     bloom::Poly G_;

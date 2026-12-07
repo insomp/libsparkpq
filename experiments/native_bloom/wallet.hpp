@@ -6,10 +6,10 @@ namespace sparkpq::native_bloom::wallet {
 // Experimental one-time invoice addresses, not reusable stealth addresses.
 // Exported view root and issued public addresses permit scanning, not spending.
 using Root=std::array<uint8_t,32>;
-struct Address { Seed chain{}, suite{}; Coeffs key; Bytes kem_key; };
+struct Address { Seed chain{}, suite{}; Coeffs key; Bytes kem_key; bool reusable=false; };
 struct Issued { uint64_t index{}; Address address; };
 struct View { Root root{}; Seed chain{}, suite{}; };
-struct Received { uint64_t index{}; Coin coin; Opening opening; };
+struct Received { uint64_t index{}; Coin coin; Opening opening; Seed mask{}; };
 struct PaymentNote { Coin coin; Opening opening; };
 struct Recipient { Address address; Amount amount{}; };
 Root new_root();
