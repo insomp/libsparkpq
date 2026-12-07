@@ -8,3 +8,7 @@ packed offline,2097152,64,0/0,1073741824,33532,526.485,362.687,"two alternate sp
 packed offline,2097152,64,0/1,1073741824,33515,208.226,665.087,"two alternate spend orders, one public fee and one private output"
 packed offline,2097152,64,1/0,1073741824,33529,277.787,1038.01,"two alternate spend orders, one public fee and one private output"
 packed offline,2097152,64,1/1,1073741824,33510,847.467,2413.87,"two alternate spend orders, one public fee and one private output"
+packed offline,16777216,64,0/0,8589934592,34027,3489.18,1663.58,"hosted runner; 64 funded native wallet outputs plus 16,777,152 synthetic members"
+packed offline,16777216,64,0/1,8589934592,34043,3505.04,1708.69,"hosted runner; 64 funded native wallet outputs plus 16,777,152 synthetic members"
+packed offline,16777216,64,1/0,8589934592,34035,1752.49,1643.42,"hosted runner; 64 funded native wallet outputs plus 16,777,152 synthetic members"
+packed offline,16777216,64,1/1,8589934592,34058,3587.17,1701.76,"hosted runner; 64 funded native wallet outputs plus 16,777,152 synthetic members"

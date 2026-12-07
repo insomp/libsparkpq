@@ -20,6 +20,19 @@ A separate verifier receives the public funding checkpoint, public suite and mat
 
 In the recorded 64-member run the proof and tag occupied 30,952–30,977 bytes and four public decode-and-verify operations took 52–87 ms. Measurements include four proofs across two counterfactual histories. Eleven externally altered records and ring encodings were rejected. Separate witness-free runs rechecked the native funding and both histories. See measurements/public-checks.json and NOTES.md for inputs and checks.
 
+## Full-scale offline-payment result
+
+All four offline spend proofs passed at 16,777,216 positions. The ring occupied 8,589,934,592 raw bytes in RAM. Of these positions, 64 came from verified native mints and 16,777,152 were generated for benchmarking. The payees recovered their spending witnesses and four fresh repeat authorizations were rejected.
+
+| Metric | Median across four spends | Observed range | Target |
+|---|---:|---:|---:|
+| Encoded proof plus public tag | 34,039 B | 34,027–34,058 B | ≤20,480 B |
+| Prove and pack | 3.497 s | 1.752–3.587 s | ≤10 s |
+| Decode and verify on prepared ring | 1.683 s | 1.643–1.709 s | ≤0.200 s |
+| Raw resident ring | 8 GiB | 8 GiB | ≤8 GiB |
+
+Times exclude ring generation and digest preparation. The full-size payment run reported raw ring bytes. The separate 8.31 GiB RSS measurement above belongs to the original signing fixture. The 64-byte tag is included in the proof payload. The 1,701-byte output envelope is additional. Four spend proofs measure this fixture and host, without establishing a tail-latency guarantee or privacy advantage. [Full-size payment job](https://github.com/insomp/libsparkpq/actions/runs/47914849931/job/146961827795) · [Per-proof measurements](measurements/summary.csv)
+
 ## Reproduction
 
 Use Linux, Git, curl, patch, CMake, a C++20 compiler, Boost and OpenSSL development packages, and Python 3. The helper builds two pinned revisions, verifies dependency checksums and generates fresh private wallets in its temporary directory. Its result directory must be new. It retains only public fixtures, proofs and logs. For the 16,777,216-slot run, allow at least 11 GiB of available RAM. The peak includes the raw 8 GiB ring plus proof and verifier allocations.

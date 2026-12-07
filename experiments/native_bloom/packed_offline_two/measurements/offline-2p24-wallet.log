@@ -1,0 +1,1 @@
+PASS native_funded_single_output_mints=64 distinct_recipient_addresses=63 independent_challenge_payers=2 full_mint_random_tapes_replayed=2 tape_bytes_per_payer=108 restored_incoming_and_spendable_notes=2 public_coin_header_B=384 native_payee_envelope_B=1701
