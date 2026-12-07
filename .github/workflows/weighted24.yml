@@ -1,0 +1,61 @@
+name: BLOOM-U weighted response size sweep exact 2^24
+on:
+  push:
+    branches: [research/bloom-unified]
+    paths:
+      - 'experiments/native_bloom/weighted_sweep.cpp'
+      - '.github/workflows/weighted24.yml'
+  workflow_dispatch:
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone https://github.com/reubenyap/bloom-lrs.git "$RUNNER_TEMP/bloom-lrs"
+      - run: sudo apt-get update && sudo apt-get install -y libboost-dev time
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$RUNNER_TEMP/bloom-lrs"
+      - run: cmake --build build --target sparkpq_bloom_weighted_sweep sparkpq_native_bloom_tests --parallel 2
+      - name: Smoke and exact-size sweep
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          lscpu > results/cpu.txt
+          c++ --version > results/compiler.txt
+          build/experiments/native_bloom/sparkpq_native_bloom_tests | tee results/regression.log
+          build/experiments/native_bloom/sparkpq_bloom_weighted_sweep 0 1 1 | tee results/smoke.csv
+          available=$(awk '/MemAvailable:/{print $2}' /proc/meminfo)
+          if (( available < 11*1024*1024 )); then
+            echo "Insufficient RAM for exact ring" | tee results/blocker.txt
+            exit 1
+          fi
+          if [[ -f /sys/fs/cgroup/memory.max ]]; then
+            limit=$(cat /sys/fs/cgroup/memory.max)
+            if [[ "$limit" != max ]] && (( limit < 11*1024*1024*1024 )); then
+              echo "Insufficient cgroup memory" | tee results/blocker.txt
+              exit 1
+            fi
+          fi
+          /usr/bin/time -v -o results/peak-rss.txt build/experiments/native_bloom/sparkpq_bloom_weighted_sweep 6 4 12 | tee results/exact.csv
+          python3 - <<'PY'
+          import csv,math
+          rows=list(csv.DictReader(open('results/exact.csv')))
+          assert len(rows)==6 and all(r['members']=='16777216' and r['verified']=='1' for r in rows)
+          out=math.log2(65437)*64
+          for r in sorted(rows,key=lambda r:int(r['encoded_plus_tag_bytes'])):
+              a=int(r['alphabet']); group=r['group_sample']=='1'
+              def H(n):
+                  if not group:return n*float(r['domain_bits_per_poly'])
+                  return n*64+(math.lgamma(n*64+1)-a*math.lgamma(n*64/a+1))/math.log(2)
+              b=int(r['blind']); m=int(r['mask'])
+              margin=(H(b)+H(m-b) if group else H(m))-3*out
+              blind=H(b)-out
+              sz=int(r['encoded_plus_tag_bytes'])
+              print(f"{r['profile']}: {sz} bytes incl. linear tag; remaining to 20 KiB={20480-sz}; nominal mask margin={margin:.1f} bits; nominal blind margin={blind:.1f} bits; SECURITY UNVALIDATED")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bloom-u-weighted24-results
+          path: results/

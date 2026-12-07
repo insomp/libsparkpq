@@ -69,3 +69,6 @@ add_executable(sparkpq_bloom_size_sweep size_sweep.cpp)
 target_link_libraries(sparkpq_bloom_size_sweep PRIVATE sparkpq_bloom_experiment)
 add_test(NAME sparkpq_bloom_size_sweep_smoke COMMAND sparkpq_bloom_size_sweep 0 1 1)
 set_tests_properties(sparkpq_bloom_size_sweep_smoke PROPERTIES TIMEOUT 600)
+
+add_executable(sparkpq_bloom_weighted_sweep weighted_sweep.cpp)
+target_link_libraries(sparkpq_bloom_weighted_sweep PRIVATE sparkpq_bloom_experiment)

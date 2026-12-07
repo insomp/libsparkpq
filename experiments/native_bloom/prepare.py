@@ -511,3 +511,89 @@ edit("src/lrs.cpp",[
         for(size_t j=0;j<m;++j)if(!short_group[j])for(auto x:s[j])if(x>1)throw std::invalid_argument("nonbinary witness");
     }""")
 ])
+
+# Anisotropic z1 experiment: a single weighted Gaussian rejection test,
+# not independent rejection on each block. Integer verification of ellipsoid.
+edit("include/bloom/lrs.h",[
+    ("    uint64_t witness_norm2_lab=0;","    uint64_t witness_norm2_lab=0;\n    std::vector<uint64_t> response_weights_lab{};")
+])
+edit("src/lrs.cpp",[
+    ("int rice_k(double s) { return int(std::floor(std::log2(s))); }",
+     """int rice_k(double s) { return int(std::floor(std::log2(s))); }
+Params weight_params(const Params& p,size_t i){
+    if(p.response_weights_lab.empty())return p;
+    if(p.response_weights_lab.size()!=p.m1||i>=p.m1||!p.response_weights_lab[i])throw std::invalid_argument("response weights");
+    Params q=p;q.witness_norm2_lab=p.m1*p.response_weights_lab[i];q.response_weights_lab.clear();return q;
+}
+int z1_rice(const Params& p,size_t i){return exact_rice(weight_params(p,i),1);}
+double z1_sigma(const Params& p,size_t i){
+    if(p.response_weights_lab.empty())return p.s1;
+    return GAMMA1*ETA*std::sqrt(double(p.m1*p.response_weights_lab.at(i)));
+}
+void write_z1(BitWriter& bw,const Params& p,const std::vector<int64_t>& z){
+    if(p.response_weights_lab.empty()){bw.rice_vec(z,exact_rice(p,1));return;}
+    for(size_t i=0;i<p.m1;++i)for(size_t j=0;j<D;++j)bw.rice(z.at(i*D+j),z1_rice(p,i));
+}
+std::vector<int64_t> read_z1(BitReader& br,const Params& p){
+    if(p.response_weights_lab.empty())return br.rice_vec(p.m1*D,exact_rice(p,1));
+    std::vector<int64_t> z(p.m1*D);for(size_t i=0;i<p.m1;++i)for(size_t j=0;j<D;++j)z[i*D+j]=br.rice(z1_rice(p,i));return z;
+}
+bool z1_rejection(Shake128& rng,const Params& p,const std::vector<int64_t>& z,const std::vector<int64_t>& v){
+    if(p.response_weights_lab.empty())return rej_bimodal(rng,z,v,p.s1,GAMMA1);
+    double vv=0,zv=0;
+    for(size_t i=0;i<p.m1;++i){
+        const auto s=z1_sigma(p,i);
+        for(size_t j=0;j<D;++j){const auto t=i*D+j;vv+=double(v[t])*v[t]/(s*s);zv+=double(z[t])*v[t]/(s*s);}
+    }
+    const double cap=1/(GAMMA1*GAMMA1);
+    if(vv>cap*(1+1e-10))throw std::runtime_error("weighted challenge norm bound");
+    const double a=std::exp((vv-cap)/2)/std::cosh(zv);
+    return u01(rng)<=a;
+}
+bool z1_weighted_bound(const Params& p,const std::vector<int64_t>& z){
+    if(p.response_weights_lab.empty()){auto [a,b]=width2(p,1);return norm2(z)*b<=a*2*p.m1*D;}
+    if(p.response_weights_lab.size()!=p.m1||z.size()!=p.m1*D)return false;
+    auto weights=p.response_weights_lab;std::sort(weights.begin(),weights.end());weights.erase(std::unique(weights.begin(),weights.end()),weights.end());
+    Exact common=1;for(auto w:weights){if(!w)return false;common*=w;}
+    Exact n=0;
+    for(size_t i=0;i<p.m1;++i){Exact v=0;for(size_t j=0;j<D;++j){auto x=z[i*D+j];v+=Exact(x)*x;}n+=v*(common/p.response_weights_lab[i]);}
+    return n*25<=common*36*140*140*p.m1*2*p.m1*D;
+}"""),
+    ("        for (auto& v : y1v) v = gauss(rng, P.s1);",
+     "        for(size_t i=0;i<y1v.size();++i)y1v[i]=gauss(rng,z1_sigma(P,i/D));"),
+    ("!rej_bimodal(rng, z1, cs1, P.s1, GAMMA1)", "!z1_rejection(rng,P,z1,cs1)"),
+    ("        bw.rice_vec(z1, exact_rice(P,1));","        write_z1(bw,P,z1);"),
+    ("    const auto z1=br.rice_vec(m1*D,exact_rice(P,1));","    const auto z1=read_z1(br,P);"),
+    ("    if (norm2(z1)*b1 > a1*2*m1*D) return false;","    if(!z1_weighted_bound(P,z1))return false;"),
+    ("        tr.absorb(90, ext);", """        if(!P.response_weights_lab.empty()){
+            ext.push_back(0x57);u64(P.response_weights_lab.size());
+            for(auto a:P.response_weights_lab)u64(a);
+        }
+        tr.absorb(90, ext);"""),
+    ("struct HintedParts {size_t prefix;std::vector<int64_t> z1,z2,hints;};",
+     """struct HintedParts {size_t prefix;std::vector<int64_t> z1,z2,hints;};
+void ans_z1_put(BitWriter& bw,const Params& p,const std::vector<int64_t>& v){
+    if(p.response_weights_lab.empty()){ans_put(bw,p,1,v);return;}
+    for(size_t i=0;i<p.m1;){
+        size_t j=i+1;while(j<p.m1&&p.response_weights_lab[j]==p.response_weights_lab[i])++j;
+        auto q=weight_params(p,i);ans_put(bw,q,1,std::vector<int64_t>(v.begin()+i*D,v.begin()+j*D));i=j;
+    }
+}
+std::vector<int64_t> ans_z1_get(BitReader& br,const Params& p){
+    if(p.response_weights_lab.empty())return ans_get(br,p,1,p.m1*D);
+    std::vector<int64_t> v;v.reserve(p.m1*D);
+    for(size_t i=0;i<p.m1;){
+        size_t j=i+1;while(j<p.m1&&p.response_weights_lab[j]==p.response_weights_lab[i])++j;
+        auto q=weight_params(p,i);auto a=ans_get(br,q,1,(j-i)*D);v.insert(v.end(),a.begin(),a.end());i=j;
+    }return v;
+}"""),
+    ("    a.z1=br.rice_vec(p.m1*D,exact_rice(p,1));a.z2=", "    a.z1=read_z1(br,p);a.z2="),
+    ("    ans_put(bw,p,1,a.z1);ans_put(bw,p,2,a.z2);bw.rice_vec(a.hints,1);return bw.out;",
+     "    ans_z1_put(bw,p,a.z1);ans_put(bw,p,2,a.z2);bw.rice_vec(a.hints,1);return bw.out;"),
+    ("    auto z1=ans_get(br,p,1,p.m1*D),z2=ans_get(br,p,2,(p.m2-p.ncm)*D);",
+     "    auto z1=ans_z1_get(br,p),z2=ans_get(br,p,2,(p.m2-p.ncm)*D);"),
+    ("    bw.rice_vec(z1,exact_rice(p,1));bw.rice_vec(z2,exact_rice(p,2));bw.rice_vec(h,1);",
+     "    write_z1(bw,p,z1);bw.rice_vec(z2,exact_rice(p,2));bw.rice_vec(h,1);"),
+    ("    auto z1=br.rice_vec(p.m1*D,exact_rice(p,1));const auto b1=br.pos-prefix;",
+     "    auto z1=read_z1(br,p);const auto b1=br.pos-prefix;")
+])
