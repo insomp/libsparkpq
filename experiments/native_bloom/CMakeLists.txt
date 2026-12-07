@@ -63,3 +63,9 @@ add_test(NAME sparkpq_bloom_packed_smoke COMMAND sparkpq_bloom_packed_scale 0 1 
 add_executable(sparkpq_bloom_fold_equivalence fold_equivalence.cpp)
 target_link_libraries(sparkpq_bloom_fold_equivalence PRIVATE sparkpq_bloom_experiment)
 add_test(NAME sparkpq_bloom_fold_equivalence COMMAND sparkpq_bloom_fold_equivalence)
+
+# Standalone proof research only, no new wallet or consensus parameters.
+add_executable(sparkpq_bloom_size_sweep size_sweep.cpp)
+target_link_libraries(sparkpq_bloom_size_sweep PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_size_sweep_smoke COMMAND sparkpq_bloom_size_sweep 0 1 1)
+set_tests_properties(sparkpq_bloom_size_sweep_smoke PROPERTIES TIMEOUT 600)

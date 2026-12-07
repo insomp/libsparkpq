@@ -449,3 +449,65 @@ std::vector<uint8_t> unpack_hinted_lab(const Params& p,const std::vector<uint8_t
 }
 void export_hinted_response_lab(const Params& p,const std::vector<uint8_t>& proof,std::ostream& out){""")
 ])
+
+# Bounded-norm witness sweep. This is a new experimental relation, not a
+# parameter change in any wallet, LabPool or existing proof configuration.
+edit("include/bloom/lrs.h",[
+    ("    double s1, s2, s3;", "    uint64_t witness_norm2_lab=0;\n    double s1, s2, s3;"),
+    ("struct PublicParams {", """struct NormGroupLab {std::size_t first{},count{};uint64_t squared{};};
+struct PublicParams {"""),
+    ("    std::vector<DerivedBinary> derived{};", "    std::vector<DerivedBinary> derived{};\n    std::vector<NormGroupLab> norm_groups_lab{};")
+])
+edit("src/lrs.cpp",[
+    ("    if(which==1) return {Exact(36)*140*140*(p.m*D+p.k+1),25};",
+     """    const uint64_t n=p.witness_norm2_lab?p.witness_norm2_lab:p.m*D+p.k+1;
+    if(which==1) return {Exact(36)*140*140*n,25};"""),
+    ("    return {Exact(337)*(p.m*D+p.k+2),1};","    return {Exact(337)*(n+1),1};"),
+    ("    std::vector<uint32_t> derived_gamma;","    std::vector<uint32_t> derived_gamma,norm_gamma_lab;"),
+    ("            for(size_t i=0;i<pp.derived.size();++i)r.derived_gamma.push_back(u());",
+     "            for(size_t i=0;i<pp.derived.size();++i)r.derived_gamma.push_back(u());\n            for(size_t i=0;i<pp.norm_groups_lab.size();++i)r.norm_gamma_lab.push_back(u());"),
+    ("        for (std::size_t i = 0; i < m1; i++)\n            ntt_mul_acc(acc, to_ntt(sigma(poly_add(x1[i], half))), to_ntt(poly_add(x1[i], halfm)));",
+     """        std::vector<bool> short_group(m1,false);
+        for(const auto& g:pp.norm_groups_lab){
+            if(g.count==0||g.first>=m||g.count>m-g.first)throw std::invalid_argument("norm group");
+            for(size_t j=g.first;j<g.first+g.count;++j){
+                if(short_group[j])throw std::invalid_argument("overlap");short_group[j]=true;
+            }
+        }
+        for(std::size_t i=0;i<m1;++i)if(!short_group[i])
+            ntt_mul_acc(acc,to_ntt(sigma(poly_add(x1[i],half))),to_ntt(poly_add(x1[i],halfm)));
+        // Constant term of sigma(x)*x is squared Euclidean norm. Trace
+        // constraints enforce it modulo Q, not an exact alphabet predicate.
+        PolyVec norm_rel;
+        for(const auto& g:pp.norm_groups_lab){
+            NttPoly a{};
+            for(size_t j=g.first;j<g.first+g.count;++j)ntt_mul_acc(a,to_ntt(sigma(x1[j])),to_ntt(x1[j]));
+            norm_rel.push_back(poly_sub(from_ntt(a),poly_scale(poly_mul(sigma(b),b),uint32_t(g.squared%Q))));
+        }"""),
+    ("            for(size_t i=0;i<virtual_binary.size();++i)add_to(q2,poly_scale(virtual_binary[i],R_.derived_gamma[i]));",
+     """            for(size_t i=0;i<virtual_binary.size();++i)add_to(q2,poly_scale(virtual_binary[i],R_.derived_gamma[i]));
+            for(size_t i=0;i<norm_rel.size();++i)add_to(q2,poly_scale(norm_rel[i],R_.norm_gamma_lab[i]));"""),
+    ("        tr.absorb(90, ext);", """        if(!pp.norm_groups_lab.empty()){
+            ext.push_back(0x4e);u64(P.witness_norm2_lab);u64(pp.norm_groups_lab.size());
+            for(const auto& g:pp.norm_groups_lab){u64(g.first);u64(g.count);u64(g.squared);}
+        }
+        tr.absorb(90, ext);"""),
+    ("    const PolyVec s = secret_polys(sk);", """    PolyVec s=secret_polys(sk);
+    if(!pp.norm_groups_lab.empty()){
+        if(!pp.experimental||sk.s.size()!=m*D||!P.witness_norm2_lab)throw std::invalid_argument("short witness");
+        std::vector<bool> short_group(m,false);
+        for(const auto& g:pp.norm_groups_lab){
+            if(!g.count||g.first>=m||g.count>m-g.first)throw std::invalid_argument("norm group");
+            uint64_t norm=0;
+            for(size_t j=g.first;j<g.first+g.count;++j){
+                if(short_group[j])throw std::invalid_argument("overlap");short_group[j]=true;
+                for(size_t i=0;i<D;++i){
+                    int64_t v=sk.s[j*D+i];if(v>=128)v-=256;
+                    norm+=uint64_t(v*v);s[j][i]=from_int(v);
+                }
+            }
+            if(norm!=g.squared)throw std::invalid_argument("short witness norm");
+        }
+        for(size_t j=0;j<m;++j)if(!short_group[j])for(auto x:s[j])if(x>1)throw std::invalid_argument("nonbinary witness");
+    }""")
+])
