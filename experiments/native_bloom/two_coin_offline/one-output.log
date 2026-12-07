@@ -1,0 +1,8 @@
+minted_state: 33 native mint proofs, 64 notes, same-value cover; setup_ms=5240.32
+accepted branch=0 step=1 membership_B=655497 balance_B=24567 carrier_B=706802 private_outputs=1 prove_ms=12507.6 decode_apply_ms=2020.59
+accepted branch=0 step=2 membership_B=655392 balance_B=24546 carrier_B=707316 private_outputs=1 prove_ms=2533.83 decode_apply_ms=2165.92
+rejected prior_input=0 reason=spent_tag identical_state_root=1
+rejected prior_input=1 reason=spent_tag identical_state_root=1
+accepted branch=1 step=1 membership_B=655436 balance_B=24560 carrier_B=706734 private_outputs=1 prove_ms=18091.1 decode_apply_ms=2021.69
+accepted branch=1 step=2 membership_B=655482 balance_B=24552 carrier_B=707412 private_outputs=1 prove_ms=2158.16 decode_apply_ms=1814.77
+PASS both orders on independent branches; two sequential private transfers per branch; same fee and cover for all; no public withdrawals; same coin tag stable across roots; recipient recovered both privately paid outputs per branch; rebased duplicates for both coins rejected with state unchanged; both separate payers reproduced their complete original mint wire from their retained random tape (108 bytes each).
