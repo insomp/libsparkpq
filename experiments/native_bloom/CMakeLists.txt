@@ -76,3 +76,11 @@ target_link_libraries(sparkpq_bloom_weighted_sweep PRIVATE sparkpq_bloom_experim
 # Synthetic key fixtures for security diagnostics, not a wallet API.
 add_executable(sparkpq_bloom_security_fixture security_fixture.cpp)
 target_link_libraries(sparkpq_bloom_security_fixture PRIVATE sparkpq_bloom_experiment)
+
+# Optional reference composition: huge MPC-in-the-head proof, no production API.
+option(SPARKPQ_BUILD_HIDDEN_NULLIFIER_REFERENCE "Build independent hidden-nullifier reference" OFF)
+if(SPARKPQ_BUILD_HIDDEN_NULLIFIER_REFERENCE)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+add_executable(sparkpq_bloom_hidden_nullifier hidden_nullifier_bench.cpp hidden_nullifier.cpp)
+target_link_libraries(sparkpq_bloom_hidden_nullifier PRIVATE sparkpq_bloom_experiment OpenSSL::Crypto)
+endif()
