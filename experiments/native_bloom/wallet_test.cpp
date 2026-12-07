@@ -15,6 +15,25 @@ int main(){try{
  bool wrong=false;try{(void)accept_invoice(req,response2);}catch(...){wrong=true;}check(wrong);
  auto corrupted_request=req.wire;corrupted_request.back()^=1;wrong=false;try{(void)bob.issue_invoice(corrupted_request,102);}catch(...){wrong=true;}check(wrong);
  auto payment=pay(suite,seed(3),invoice,123456789);check(bob.scan(payment.coin,100)->opening.amount==123456789);
+ // Sender needs only the reusable public address; recipient is offline.
+ auto reusable=decode_address(encode_address(bob.stealth_address()));check(reusable.reusable);
+ auto p1=pay(suite,seed(3),reusable,123456789),p2=pay(suite,seed(3),reusable,987654321);
+ check(p1.coin.key!=p2.coin.key&&p1.coin.key!=reusable.key&&p2.coin.key!=reusable.key);
+ auto received=bob.scan_stealth(p1.coin),received2=bob.scan_stealth(p2.coin);
+ check(received&&received2&&received->opening.amount==123456789&&received2->opening.amount==987654321);
+ check(!alice.scan_stealth(p1.coin));check(bool(scan_stealth_view(suite,bob.view(),reusable,p1.coin)));
+ Wallet restored_bob(seed(4),seed(3),suite);auto own1=restored_bob.recover(*received),own2=restored_bob.recover(*received2);
+ check(suite.public_key(own1.secret)==p1.coin.key&&suite.public_key(own2.secret)==p2.coin.key);
+ check(suite.tag(own1.secret)!=suite.tag(own2.secret));check(suite.tag(own1.secret)==suite.tag(bob.recover(*received).secret));
+ auto tampered=p1.coin;tampered.note.back()^=1;check(!bob.scan_stealth(tampered));
+ tampered=p1.coin;tampered.key=p2.coin.key;check(!bob.scan_stealth(tampered));
+ std::vector<Coin> stealth_ring{p1.coin,p2.coin};
+ for(unsigned i=2;i<64;++i)stealth_ring.push_back(suite.coin(i+1,seed(11000+i),seed(12000+i),Bytes{1}).coin);
+ auto rr=suite.blind(own1.opening.amount,seed(13000));Input ii{suite.tag(own1.secret),suite.commit(rr),{}};
+ Bytes mm{7,9};ii.proof=suite.sign_member(stealth_ring,{0,own1,rr},ii,mm,seed(13001));
+ check(suite.verify_member(stealth_ring,ii,mm));check(!suite.verify_member(stealth_ring,ii,Bytes{8}));
+ bool denied=false;try{auto fake=suite.coin(own1.opening.amount,seed(14000),seed(14001),Bytes{1});fake.coin=own1.coin;fake.opening=own1.opening;(void)suite.sign_member(stealth_ring,{0,fake,rr},ii,mm,seed(14002));}catch(...){denied=true;}check(denied);
+ std::cout<<"PASS offline reusable address, view scan, seed recovery, real BLOOM spend"<<std::endl;
  auto a=alice.address(42);auto b=alice.address(43);check(a.address.key!=b.address.key);
  check(a.address.kem_key!=b.address.kem_key);check(encode_address(a.address)==encode_address(recovered.address(42).address));
  auto decoded=decode_address(encode_address(a.address));auto p=pay(suite,seed(3),decoded,1234567890);

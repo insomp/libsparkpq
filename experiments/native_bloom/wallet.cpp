@@ -121,13 +121,15 @@ bool address_shape(const Address& a){return nonzero(a.chain)&&nonzero(a.suite)&&
   std::all_of(a.key.begin(),a.key.end(),[](auto x){return x<bloom::P;})&&std::any_of(a.key.begin(),a.key.end(),[](auto x){return x!=0;});}
 Bytes checksum(std::span<const uint8_t> b){Bytes out(32);unsigned n=0;need(EVP_Digest(b.data(),b.size(),out.data(),&n,EVP_sha256(),nullptr)==1&&n==32,"hash");return out;}
 std::optional<Received> receive(const Suite& s,const View& v,const Issued& address,const Coin& c){
+    const bool stealth=address.address.reusable;
     if(v.suite!=s.seed()||address.address.chain!=v.chain||address.address.suite!=v.suite||
-      address.address.key!=c.key||!s.valid_coin(c)||c.note.size()!=NOTE||c.note[0]!=1)return {};
+      (!stealth&&address.address.key!=c.key)||!s.valid_coin(c)||c.note.size()!=NOTE||c.note[0]!=(stealth?2:1))return {};
     try{
         auto sk=view_key(v,address.index);if(pub(sk)!=address.address.kem_key)return {};
         auto kem=std::span<const uint8_t>(c.note).subspan(1,CT);
         Root ss{};if(!decaps(sk,kem,ss))return {};
-        auto key=aead_key(ss,v.chain,v.suite);OPENSSL_cleanse(ss.data(),ss.size());
+        if(stealth){auto mask=derive32(ss,"stealth-mask-v2",v.chain,v.suite,0);auto expected=s.randomize_key(address.address.key,mask);OPENSSL_cleanse(mask.data(),mask.size());if(expected!=c.key){OPENSSL_cleanse(ss.data(),ss.size());return {};}}
+        auto key=stealth?derive32(ss,"stealth-note-v2",v.chain,v.suite,0):aead_key(ss,v.chain,v.suite);OPENSSL_cleanse(ss.data(),ss.size());
         auto p=decrypt(key,std::span<const uint8_t>(c.note).subspan(1+CT,NONCE),aad(v.chain,v.suite,c,kem),std::span<const uint8_t>(c.note).subspan(1+CT+NONCE));
         OPENSSL_cleanse(key.data(),key.size());if(!p)return {};
         auto o=opening(*p);OPENSSL_cleanse(p->data(),p->size());
@@ -185,13 +187,13 @@ Address accept_invoice(const Request& r,const Bytes& response){
 }
 Root new_root(){Root r{};random(r);return r;}
 Bytes encode_address(const Address& a){
-    need(address_shape(a),"address");Bytes b{1};append(b,a.chain);append(b,a.suite);
+    need(address_shape(a),"address");Bytes b{uint8_t(a.reusable?2:1)};append(b,a.chain);append(b,a.suite);
     for(auto c:a.key)integer(b,c,2);append(b,a.kem_key);auto h=checksum(b);append(b,h);return b;
 }
 Address decode_address(const Bytes& b){
-    need(b.size()==ADDRESS&&b[0]==1,"address size/version");auto h=checksum(std::span<const uint8_t>(b).first(b.size()-32));
+    need(b.size()==ADDRESS&&(b[0]==1||b[0]==2),"address size/version");auto h=checksum(std::span<const uint8_t>(b).first(b.size()-32));
     need(CRYPTO_memcmp(h.data(),b.data()+b.size()-32,32)==0,"address checksum");
-    Address a;std::copy_n(b.begin()+1,32,a.chain.begin());std::copy_n(b.begin()+33,32,a.suite.begin());
+    Address a;a.reusable=b[0]==2;std::copy_n(b.begin()+1,32,a.chain.begin());std::copy_n(b.begin()+33,32,a.suite.begin());
     for(size_t i=0;i<KEY;++i)a.key.push_back(uint16_t(read(std::span<const uint8_t>(b).subspan(65+2*i,2))));
     a.kem_key.assign(b.begin()+65+2*KEY,b.end()-32);need(address_shape(a),"address encoding");
     (void)key_import(a.kem_key,false);return a;
@@ -209,22 +211,36 @@ Issued Wallet::address(uint64_t i)const{
     auto owned=suite_.coin(1,seed,dummy,Bytes{1});OPENSSL_cleanse(seed.data(),seed.size());OPENSSL_cleanse(dummy.data(),dummy.size());
     auto k=view_key(view(),i);return {i,{chain_,suite_.seed(),std::move(owned.coin.key),pub(k)}};
 }
+Address Wallet::stealth_address()const{
+    auto a=address(STEALTH_INDEX).address;a.reusable=true;return a;
+}
+std::optional<Received> Wallet::scan_stealth(const Coin& c)const{return scan_stealth_view(suite_,view(),stealth_address(),c);}
+std::optional<Received> scan_stealth_view(const Suite& s,const View& v,const Address& a,const Coin& c){
+    if(!a.reusable)return {};return receive(s,v,{STEALTH_INDEX,a},c);
+}
 PaymentNote pay(const Suite& s,const Seed& chain,const Address& a,Amount amount){
     need(address_shape(a)&&a.chain==chain&&a.suite==s.seed(),"wrong address domain");
     auto rnd=new_root();auto o=s.blind(amount,rnd);OPENSSL_cleanse(rnd.data(),rnd.size());
     Coin c{a.key,s.commit(o),{}};auto pk=key_import(a.kem_key,false);
     Bytes kem(CT);Root ss{};encaps(pk,kem,ss);
-    Root key=aead_key(ss,chain,s.seed());OPENSSL_cleanse(ss.data(),ss.size());std::array<uint8_t,NONCE> nonce{};random(nonce);
+    if(a.reusable){auto mask=derive32(ss,"stealth-mask-v2",chain,s.seed(),0);c.key=s.randomize_key(a.key,mask);OPENSSL_cleanse(mask.data(),mask.size());}
+    Root key=a.reusable?derive32(ss,"stealth-note-v2",chain,s.seed(),0):aead_key(ss,chain,s.seed());OPENSSL_cleanse(ss.data(),ss.size());std::array<uint8_t,NONCE> nonce{};random(nonce);
     auto p=opening_bytes(o);auto sealed=encrypt(key,nonce,aad(chain,s.seed(),c,kem),p);OPENSSL_cleanse(key.data(),key.size());OPENSSL_cleanse(p.data(),p.size());
-    c.note={1};append(c.note,kem);append(c.note,nonce);append(c.note,sealed);need(s.valid_coin(c),"output");return {std::move(c),std::move(o)};
+    c.note={uint8_t(a.reusable?2:1)};append(c.note,kem);append(c.note,nonce);append(c.note,sealed);need(s.valid_coin(c),"output");return {std::move(c),std::move(o)};
 }
-std::optional<Received> Wallet::scan(const Coin& c,uint64_t i)const{return receive(suite_,view(),address(i),c);}
+std::optional<Received> Wallet::scan(const Coin& c,uint64_t i)const{return i==STEALTH_INDEX?scan_stealth(c):receive(suite_,view(),address(i),c);}
 Owned Wallet::recover(const Received& r)const{
     auto seed=derive32(spending_,"coin-key",chain_,suite_.seed(),r.index);
     auto dummy=derive32(spending_,"address-unused-blind",chain_,suite_.seed(),r.index);
     auto own=suite_.coin(1,seed,dummy,Bytes{1});OPENSSL_cleanse(seed.data(),seed.size());OPENSSL_cleanse(dummy.data(),dummy.size());
     auto checked=scan(r.coin,r.index);
-    need(checked&&checked->opening.amount==r.opening.amount&&checked->opening.randomness==r.opening.randomness&&own.coin.key==r.coin.key,"invalid received opening");
+    need(checked&&checked->opening.amount==r.opening.amount&&checked->opening.randomness==r.opening.randomness,"invalid received opening");
+    if(r.index==STEALTH_INDEX){
+        auto sk=view_key(view(),STEALTH_INDEX);Root ss{};need(decaps(sk,std::span<const uint8_t>(r.coin.note).subspan(1,CT),ss),"stealth recovery");
+        auto mask=derive32(ss,"stealth-mask-v2",chain_,suite_.seed(),0);OPENSSL_cleanse(ss.data(),ss.size());
+        own.secret=suite_.randomize_secret(own.secret,mask);OPENSSL_cleanse(mask.data(),mask.size());
+    }
+    need(suite_.public_key(own.secret)==r.coin.key,"recovered public key mismatch");
     return {r.coin,r.opening,std::move(own.secret)};
 }
 MintPQ Wallet::mint(const LabPool& pool,const Seed& funding,Amount value,Amount fee,const std::vector<Recipient>& recipients)const{

@@ -6,7 +6,7 @@ namespace sparkpq::native_bloom::wallet {
 // Experimental one-time invoice addresses, not reusable stealth addresses.
 // Exported view root and issued public addresses permit scanning, not spending.
 using Root=std::array<uint8_t,32>;
-struct Address { Seed chain{}, suite{}; Coeffs key; Bytes kem_key; };
+struct Address { Seed chain{}, suite{}; Coeffs key; Bytes kem_key; bool reusable{false}; };
 // Interactive reusable contact address. Not a noninteractive stealth address.
 struct Contact { Seed chain{},suite{}; Bytes kem_key; };
 struct Request { Bytes wire; Root response_key{}; Amount amount{}; Seed chain{},suite{}; };
@@ -19,7 +19,9 @@ struct View { Root root{}; Seed chain{}, suite{}; };
 struct Received { uint64_t index{}; Coin coin; Opening opening; };
 struct PaymentNote { Coin coin; Opening opening; };
 struct Recipient { Address address; Amount amount{}; };
+inline constexpr uint64_t STEALTH_INDEX=UINT64_MAX;
 Root new_root();
+std::optional<Received> scan_stealth_view(const Suite&,const View&,const Address&,const Coin&);
 Bytes encode_address(const Address&);
 Address decode_address(const Bytes&);
 PaymentNote pay(const Suite&,const Seed& chain,const Address&,Amount);
@@ -28,6 +30,8 @@ public:
     Wallet(Root master,Seed chain,const Suite&);
     ~Wallet();
     Issued address(uint64_t index) const;
+    Address stealth_address()const;
+    std::optional<Received> scan_stealth(const Coin&)const;
     Contact contact() const;
     Bytes issue_invoice(const Bytes& request,uint64_t fresh_index)const;
     View view() const;

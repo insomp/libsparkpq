@@ -145,20 +145,36 @@ Owned Suite::coin(Amount amount,const Seed& key_seed,const Seed& blind_seed,Byte
 bool Suite::valid_coin(const Coin& c)const{
     return residues(c.key,KEY_ROWS*bloom::D)&&std::any_of(c.key.begin(),c.key.end(),[](auto x){return x!=0;})&&canonical(c.commitment)&&!c.note.empty()&&c.note.size()<=4096;
 }
-Coeffs Suite::tag(const bloom::SecretKey& s)const{
-    auto w=binary_polys(s,KEY);Coeffs out;
-    for(std::size_t i=0;i<KEY_ROWS;++i){auto p=eval(base_.B,w,i);for(auto x:p)out.push_back(uint16_t(x));}return out;
+namespace {
+bloom::PolyVec key_blocks(const bloom::SecretKey& s){
+    require(s.s.size()==KEY*D||s.s.size()==2*KEY*D,"key block size");
+    auto w=binary_polys(s,s.s.size()/D);w.resize(2*KEY);return w;
+}
+Coeffs map_blocks(const bloom::PolyVec& matrix,const bloom::SecretKey& s){
+    auto w=key_blocks(s);for(size_t j=0;j<KEY;++j)w[j]=plus(w[j],w[KEY+j]);w.resize(KEY);
+    Coeffs out;for(size_t i=0;i<KEY_ROWS;++i){auto p=eval(matrix,w,i);for(auto x:p)out.push_back(uint16_t(x));}return out;
+}
+}
+Coeffs Suite::public_key(const bloom::SecretKey& s)const{return map_blocks(base_.A,s);}
+Coeffs Suite::tag(const bloom::SecretKey& s)const{return map_blocks(base_.B,s);}
+Coeffs Suite::randomize_key(const Coeffs& pk,const Seed& mask_seed)const{
+    require(residues(pk,KEY_ROWS*D),"base key");auto mask=bloom::keygen(base_,mask_seed);auto out=pk;
+    for(size_t j=0;j<out.size();++j)out[j]=mod(int64_t(out[j])+mask.pk[j]);return out;
+}
+bloom::SecretKey Suite::randomize_secret(const bloom::SecretKey& base,const Seed& mask_seed)const{
+    (void)binary_polys(base,KEY);auto mask=bloom::keygen(base_,mask_seed);auto out=base;
+    out.s.insert(out.s.end(),mask.sk.s.begin(),mask.sk.s.end());return out;
 }
 bloom::PublicParams Suite::member_params(unsigned k)const{
     using namespace bloom;
-    const std::size_t m=KEY+1+2*R;
+    const std::size_t m=2*KEY+1+2*R;
     auto pp=setup(custom(k,4,2,m),seed_);pp.experimental=true;pp.A.assign(4*m,Poly{});pp.B.assign(2*m,Poly{});
     // Original Set I key/tag matrices unchanged; extra witness coefficients
     // do not affect the tag. Two extra rows prove old and refreshed commitment
     // open to the SAME hidden amount, in the SAME recursive membership proof.
-    for(std::size_t i=0;i<2;++i)for(std::size_t j=0;j<KEY;++j){set(pp.A,m,i,j,base_.A[i*KEY+j]);set(pp.B,m,i,j,base_.B[i*KEY+j]);}
-    set(pp.A,m,2,KEY,G_);set(pp.A,m,3,KEY,G_);
-    for(std::size_t j=0;j<R;++j){set(pp.A,m,2,KEY+1+j,H_[j]);set(pp.A,m,3,KEY+1+R+j,H_[j]);}
+    for(std::size_t i=0;i<2;++i)for(std::size_t j=0;j<KEY;++j){set(pp.A,m,i,j,base_.A[i*KEY+j]);set(pp.B,m,i,j,base_.B[i*KEY+j]);set(pp.A,m,i,KEY+j,base_.A[i*KEY+j]);set(pp.B,m,i,KEY+j,base_.B[i*KEY+j]);}
+    set(pp.A,m,2,2*KEY,G_);set(pp.A,m,3,2*KEY,G_);
+    for(std::size_t j=0;j<R;++j){set(pp.A,m,2,2*KEY+1+j,H_[j]);set(pp.A,m,3,2*KEY+1+R+j,H_[j]);}
     rehash(pp);return pp;
 }
 bloom::Ring Suite::member_ring(const std::vector<Coin>& coins,const bloom::Poly& D,unsigned k)const{
@@ -175,7 +191,7 @@ Bytes Suite::sign_member(const std::vector<Coin>& coins,const SpendWitness& w,co
     require(w.index<coins.size()&&w.owner.coin.key==coins[w.index].key&&w.owner.coin.commitment==coins[w.index].commitment,"owner mismatch");
     require(w.owner.opening.amount==w.refreshed.amount&&commit(w.owner.opening)==coins[w.index].commitment&&commit(w.refreshed)==in.refreshed&&tag(w.owner.secret)==in.tag,"same-value opening");
     const auto k=depth(coins.size());auto pp=member_params(k);auto ring=member_ring(coins,in.refreshed,k);
-    auto s=binary_polys(w.owner.secret,KEY);s.push_back(bits(w.refreshed.amount-1));
+    auto s=key_blocks(w.owner.secret);s.push_back(bits(w.refreshed.amount-1));
     s.insert(s.end(),w.owner.opening.randomness.begin(),w.owner.opening.randomness.end());s.insert(s.end(),w.refreshed.randomness.begin(),w.refreshed.randomness.end());
     for(std::size_t row=0;row<4;++row){auto p=eval(pp.A,s,row);for(std::size_t j=0;j<bloom::D;++j)require(p[j]==ring.coeffs[w.index*ring.nd+row*bloom::D+j],"membership relation");}
     auto sig=bloom::sign(pp,ring,bloom::ring_digest(ring),w.index,flatten(s),msg,rnd);

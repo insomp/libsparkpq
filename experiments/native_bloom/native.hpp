@@ -33,6 +33,10 @@ public:
     Owned coin(Amount, const Seed& key_seed, const Seed& blind_seed, Bytes note) const;
     Opening blind(Amount,const Seed&) const;
     bloom::Poly commit(const Opening&) const;
+    // Experimental additive two-binary-block key randomization.
+    Coeffs public_key(const bloom::SecretKey&) const;
+    Coeffs randomize_key(const Coeffs&,const Seed& mask_seed) const;
+    bloom::SecretKey randomize_secret(const bloom::SecretKey&,const Seed& mask_seed) const;
     Coeffs tag(const bloom::SecretKey&) const;
     Bytes sign_member(const std::vector<Coin>&,const SpendWitness&,const Input&,const Bytes&,const Seed&) const;
     bool verify_member(const std::vector<Coin>&,const Input&,const Bytes&) const;

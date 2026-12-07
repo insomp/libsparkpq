@@ -48,10 +48,10 @@ Seed hash(const Bytes& b){Seed out{};bloom::Shake128(b).squeeze(out);return out;
 void add(Amount& a,Amount b){check(a<=MAX_AMOUNT&&b<=MAX_AMOUNT-a,"amount overflow");a+=b;}
 void context(W& w,const Context& c){check(nonzero(c.chain)&&c.prevouts.size()>=1&&c.prevouts.size()<=16&&c.funding<=MAX_AMOUNT,"context");w.raw(c.chain);w.n(c.bootstrap,1);w.n(c.funding,8);w.n(c.prevouts.size(),1);std::set<Seed> ids;for(auto& id:c.prevouts){check(nonzero(id)&&ids.insert(id).second,"duplicate outpoint");w.raw(id);}}
 }
-Bytes encode(const Transition& t){W w;w.raw(Bytes{'P','Q','C',1});w.snapshot(t.before);w.op(t.op,true);check(w.b.size()<=MAX_PAYLOAD,"payload size");return w.b;}
+Bytes encode(const Transition& t){W w;w.raw(Bytes{'P','Q','C',2});w.snapshot(t.before);w.op(t.op,true);check(w.b.size()<=MAX_PAYLOAD,"payload size");return w.b;}
 Transition decode(const Bytes& b){check(b.size()<=MAX_PAYLOAD,"payload size");Rdr r{b};auto m=r.take(4);check(std::equal(m.begin(),m.end(),Bytes{'P','Q','C',1}.begin()),"payload version");Transition t{r.snapshot(),r.op()};check(r.o==b.size()&&encode(t)==b,"noncanonical payload");return t;}
-Seed root(const Seed& chain,const State& s){W w;w.raw(Bytes{'P','Q','S',1});w.raw(chain);w.snapshot(s);return hash(w.b);}
-Seed setup_seed(const Seed& chain){W w;w.raw(Bytes{'P','Q','A',1});w.raw(chain);return hash(w.b);}
+Seed root(const Seed& chain,const State& s){W w;w.raw(Bytes{'P','Q','S',2});w.raw(chain);w.snapshot(s);return hash(w.b);}
+Seed setup_seed(const Seed& chain){W w;w.raw(Bytes{'P','Q','A',2});w.raw(chain);return hash(w.b);}
 Seed funding(const Context& c){W w;w.raw(Bytes{'P','Q','F',2});context(w,c);return hash(w.b);}
 Bytes message(const Context& c,const Transition& t){W w;w.raw(Bytes{'P','Q','M',2});context(w,c);w.raw(root(c.chain,t.before));w.op(t.op,false);return w.b;}
 State apply(const Suite& suite,const Context& c,const Transition& t){
