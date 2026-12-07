@@ -748,3 +748,103 @@ edit("src/lrs.cpp",[
         }
         if(!pp.member_state_rows_lab.empty()){""")
 ])
+
+# Implicit augmented ring: retain canonical base columns, derive extra
+# coefficients through a deterministic, thread-safe suite-specific function.
+# The transcript still hashes the exact fully expanded byte stream.
+edit("include/bloom/arith.h",[
+    ("    std::size_t size() const { return nd ? coeffs.size() / nd : 0; }",
+     """    using ExpandLab=void(*)(std::span<const uint16_t>,std::span<uint16_t>);
+    std::size_t stored_nd_lab=0;
+    ExpandLab expand_lab=nullptr;
+    std::size_t size() const {
+        const auto stride=expand_lab?stored_nd_lab:nd;
+        return stride&&coeffs.size()%stride==0&&(!expand_lab||stride<=nd)?coeffs.size()/stride:0;
+    }
+    void column_lab(std::size_t index,std::span<uint16_t> out) const;"""),
+    ("void set_fold_threads(unsigned n);", """std::vector<uint16_t> fold_ring_lab(std::span<const uint16_t>,std::size_t,const Ring&);
+std::vector<uint16_t> fold_step_ring_lab(std::span<const uint16_t>,const Ring&);
+void set_fold_threads(unsigned n);""")
+])
+edit("include/bloom/shake.h",[
+    ("class Shake128 {","struct Ring;\nclass Shake128 {"),
+    ("    Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> words);",
+     "    Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> words);\n    Shake128(std::span<const uint8_t> prefix,const Ring& ring);")
+])
+edit("src/shake.cpp",[
+    ("#include \"bloom/shake.h\"","#include \"bloom/shake.h\"\n#include \"bloom/arith.h\""),
+    ("void Shake128::squeeze(std::span<uint8_t> out) {",
+     """Shake128::Shake128(std::span<const uint8_t> prefix,const Ring& ring) {
+    std::size_t i=0;
+    auto absorb=[&](uint8_t v){xor_byte(s,i++,v);if(i==RATE){keccak_f(s);i=0;}};
+    for(auto b:prefix)absorb(b);
+    std::vector<uint16_t> col(ring.nd);
+    for(std::size_t j=0;j<ring.size();++j){
+        ring.column_lab(j,col);
+        for(auto w:col){absorb(uint8_t(w));absorb(uint8_t(w>>8));}
+    }
+    xor_byte(s,i,0x1f);xor_byte(s,RATE-1,0x80);
+}
+void Shake128::squeeze(std::span<uint8_t> out) {""")
+])
+edit("src/lrs.cpp",[
+    ("const auto tau = fold(psi, 1, ring.coeffs, nd);","const auto tau = fold_ring_lab(psi,1,ring);"),
+    ("std::vector<uint16_t> T = fold_step(C.phi0, ring.coeffs, ring.nd); // columns of T_1, length D",
+     "std::vector<uint16_t> T = fold_step_ring_lab(C.phi0,ring); // columns of T_1, length D"),
+    ("std::vector<uint16_t> T = fold_step(C.phi0, ring.coeffs, ring.nd);",
+     "std::vector<uint16_t> T = fold_step_ring_lab(C.phi0,ring);"),
+    ("    Shake128(prefix,ring.coeffs).squeeze(d);",
+     "    if(ring.expand_lab)Shake128(prefix,ring).squeeze(d);else Shake128(prefix,ring.coeffs).squeeze(d);")
+])
+edit("src/arith.cpp",[
+    ("void set_fold_threads(unsigned n) {", """void Ring::column_lab(std::size_t index,std::span<uint16_t> out) const {
+    if(index>=size()||out.size()!=nd)throw std::invalid_argument("ring column");
+    const auto stride=expand_lab?stored_nd_lab:nd;
+    auto src=std::span<const uint16_t>(coeffs.data()+index*stride,stride);
+    if(expand_lab)expand_lab(src,out);
+    else std::copy(src.begin(),src.end(),out.begin());
+}
+void set_fold_threads(unsigned n) {"""),
+    ("std::vector<uint16_t> fold_step(std::span<const uint16_t> phi,", """// Chunk each wide dot product into exact SIMD-safe blocks. The sum
+// modulo p of the block results is identical to the wide reference dot.
+static void implicit_dots(const int16_t* ph,std::size_t rows,std::size_t len,
+                          const uint16_t* col,uint16_t* out,std::size_t stride,
+                          std::vector<int16_t>& chunk){
+    std::fill(chunk.begin(),chunk.end(),0);
+    for(std::size_t i=0;i<rows;++i)out[i*stride]=0;
+    for(std::size_t j=0;j<len;j+=256){
+        const auto w=std::min<std::size_t>(256,len-j);
+        for(std::size_t i=0;i<rows;++i)std::copy_n(ph+i*len+j,w,chunk.data()+i*w);
+        std::array<uint16_t,8> tmp{};
+        dots_dispatch(chunk.data(),rows,w,col+j,tmp.data(),1);
+        for(std::size_t i=0;i<rows;++i)out[i*stride]=uint16_t((uint32_t(out[i*stride])+tmp[i])%P);
+    }
+}
+std::vector<uint16_t> fold_ring_lab(std::span<const uint16_t> phi,std::size_t rows,const Ring& ring){
+    if(!ring.expand_lab)return fold(phi,rows,ring.coeffs,ring.nd);
+    if(!ring.size()||rows==0||rows>8||phi.size()!=rows*ring.nd)throw std::invalid_argument("implicit fold");
+    const auto ph=centre(phi);const auto n=ring.size();std::vector<uint16_t> out(rows*n);
+    parallel_for(n,[&](std::size_t lo,std::size_t hi){
+        std::vector<uint16_t> col(ring.nd);std::vector<int16_t> chunk(rows*256);
+        for(std::size_t c=lo;c<hi;++c){ring.column_lab(c,col);
+            implicit_dots(ph.data(),rows,ring.nd,col.data(),out.data()+c,n,chunk);}
+    });return out;
+}
+std::vector<uint16_t> fold_step_ring_lab(std::span<const uint16_t> phi,const Ring& ring){
+    if(!ring.expand_lab)return fold_step(phi,ring.coeffs,ring.nd);
+    constexpr std::size_t L=8,DT=8;
+    if(!ring.size()||ring.size()%DT||phi.size()!=L*ring.nd)throw std::invalid_argument("implicit fold step");
+    const auto started=std::chrono::steady_clock::now();const auto ph=centre(phi);
+    const auto M=ring.size()/DT;std::vector<uint16_t> out(M*L*DT);
+    parallel_for(M,[&](std::size_t lo,std::size_t hi){
+        std::vector<uint16_t> col(ring.nd);std::vector<int16_t> chunk(L*256);
+        for(std::size_t r=lo;r<hi;++r)for(std::size_t a=0;a<DT;++a){
+            ring.column_lab(a*M+r,col);
+            implicit_dots(ph.data(),L,ring.nd,col.data(),out.data()+r*L*DT+a,DT,chunk);
+        }
+    });
+    fold_elapsed_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count());
+    return out;
+}
+std::vector<uint16_t> fold_step(std::span<const uint16_t> phi,""")
+])

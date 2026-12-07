@@ -104,3 +104,8 @@ add_executable(sparkpq_bloom_module_lwr module_lwr_bench.cpp)
 target_link_libraries(sparkpq_bloom_module_lwr PRIVATE sparkpq_bloom_experiment)
 add_test(NAME sparkpq_bloom_module_lwr_smoke COMMAND sparkpq_bloom_module_lwr 0 1 1)
 set_tests_properties(sparkpq_bloom_module_lwr_smoke PROPERTIES TIMEOUT 600)
+
+add_executable(sparkpq_bloom_implicit_module implicit_module_bench.cpp)
+target_link_libraries(sparkpq_bloom_implicit_module PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_implicit_module_smoke COMMAND sparkpq_bloom_implicit_module 0 1 1)
+set_tests_properties(sparkpq_bloom_implicit_module_smoke PROPERTIES TIMEOUT 600)
