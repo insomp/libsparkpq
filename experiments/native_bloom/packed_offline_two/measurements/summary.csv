@@ -1,0 +1,10 @@
+profile,positions,funded_native_wallet_outputs,trial,ring_bytes,proof_plus_tag_bytes,prove_or_prove_pack_ms,decode_verify_ms,notes
+original packed,16777216,,1,8589934592,34062,1136.83,1134.1125,published synthetic signing fixture; prover excludes packing
+packed offline,64,64,0/0,32768,30977,185.862,86.7091,"two alternate spend orders, one public fee and one private output"
+packed offline,64,64,0/1,32768,30952,149.337,53.3826,"two alternate spend orders, one public fee and one private output"
+packed offline,64,64,1/0,32768,30970,155.717,53.0292,"two alternate spend orders, one public fee and one private output"
+packed offline,64,64,1/1,32768,30970,92.0057,52.4727,"two alternate spend orders, one public fee and one private output"
+packed offline,2097152,64,0/0,1073741824,33532,526.485,362.687,"two alternate spend orders, one public fee and one private output"
+packed offline,2097152,64,0/1,1073741824,33515,208.226,665.087,"two alternate spend orders, one public fee and one private output"
+packed offline,2097152,64,1/0,1073741824,33529,277.787,1038.01,"two alternate spend orders, one public fee and one private output"
+packed offline,2097152,64,1/1,1073741824,33510,847.467,2413.87,"two alternate spend orders, one public fee and one private output"

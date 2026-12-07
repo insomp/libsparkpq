@@ -25,3 +25,13 @@ bash reproduce.sh "$LIBSPARKPQ" "$native" ./new-repeat-data
 The instrument works on covers of at least 262,144 members. To repeat the instrumented run at exactly 16,777,216 members on a sufficiently large Linux host, append `6 12 4` to the final command. The upstream CI full-size job requires at least 11 GiB of available RAM. For the local run reported here, the 9.73 GiB machine had approximately 5.9 GiB available and no swap. The verified smaller ring is the largest supported power-of-eight step below that budget.
 
 Original full-size resident [CI workflow and benchmark](https://github.com/insomp/libsparkpq/actions/runs/47878299958/job/146835850572). The local repeated measurements above describe the smaller ring.
+
+## Replay the offline payments
+
+On Linux with GNU ld, the companion script builds the instrumented packed payment verifier from the same pinned source and public proof driver. Supply a checkout at commit 8c5885de51ee6616772f61934f8b07ee5652a56e, the matching compiled native_bloom directory and the public result directory saved by the parent reproduction script. The recursion level must match the signed proofs.
+
+```sh
+bash verify_payments.sh "$PACKED_CHECKOUT" "$NATIVE_BLOOM_BUILD" "$PUBLIC_RESULTS" 5 4
+```
+
+At level 5, all four accepted offline spend proofs were verified three times. All twelve measured verifications operated on 1 GiB of resident ring data and made zero per-member SHAKE expansions, recorded zero disk-read bytes and incurred zero major faults. The source emits ordinary transcript hashes independently. See ../measurements/offline-2p21-shake-counters.log.
