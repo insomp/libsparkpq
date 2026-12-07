@@ -58,6 +58,29 @@ int main(int argc,char** argv){try{
         std::cout<<"members,proof_bytes,prove_ms,verify_ms,verified\n"<<n<<","<<proof.size()<<","<<ms(a,b)<<","<<ms(b,c)<<",1\n";
         return 0;
     }
+    if(argc>4&&std::string(argv[4])=="derived"){
+        bloom::set_fold_backend("auto");bloom::set_fold_threads(threads);
+        std::cout<<"members,backend,threads,derived,proof_bytes,encoded_bytes,prove_ms,verify_ms,encode_ms,decode_ms,verified\n";
+        for(bool derived:{false,true})for(unsigned rep=0;rep<(k==6?1u:3u);++rep){
+            auto a=Clock::now();auto proof=s.prove_packed_lab(ring,digest,index,owner,outputs,openings,10,tag,seed(10+rep),true,true,derived);auto b=Clock::now();
+            auto encoded=s.pack_hinted_lab(k,outputs,10,proof,derived);auto c=Clock::now();
+            auto decoded=s.unpack_hinted_lab(k,outputs,10,encoded,derived);auto d=Clock::now();
+            check(decoded==proof,"hint codec roundtrip");
+            check(s.verify_packed_lab(ring,digest,outputs,10,tag,decoded,true,true,derived),"derived proof");auto e=Clock::now();
+            std::cout<<n<<","<<bloom::get_fold_backend()<<","<<threads<<","<<derived<<","<<proof.size()<<","<<encoded.size()<<","<<ms(a,b)<<","<<ms(d,e)<<","<<ms(b,c)<<","<<ms(c,d)<<",1"<<std::endl;
+            if(rep==0){
+                check(!s.verify_packed_lab(ring,digest,outputs,11,tag,decoded,true,true,derived),"fee tamper");
+                check(!s.verify_packed_lab(ring,digest,outputs,10,tag,decoded,true,true,!derived),"wrong relation");
+                auto bad=encoded;bad.pop_back();bool rejected=false;try{(void)s.unpack_hinted_lab(k,outputs,10,bad,derived);}catch(...){rejected=true;}check(rejected,"truncated encoding");
+                if(k==0){
+                    auto changed=outputs;changed[0].commitment[0]=(changed[0].commitment[0]+1)%bloom::P;
+                    check(!s.verify_packed_lab(ring,digest,changed,10,tag,decoded,true,true,derived),"output tamper");
+                    rejected=false;try{(void)s.prove_packed_lab(ring,digest,index,owner,outputs,openings,11,tag,seed(22),true,true,derived);}catch(...){rejected=true;}check(rejected,"unbalanced witness");
+                }
+            }
+        }
+        return 0;
+    }
     const bool hint_test=argc>4&&std::string(argv[4])=="hint";
     if(hint_test){
         bloom::set_fold_backend("auto");bloom::set_fold_threads(threads);

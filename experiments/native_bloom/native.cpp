@@ -163,6 +163,54 @@ ValueRelation compact_value(const Seed& seed,const PolyVec& H,const Poly& G,
     }
     return {std::move(pp),Ring{D,Coeffs(D*D,0)},std::move(w)};
 }
+// Eliminate two virtual binary polynomials by substitution. All derived
+// expressions are ring-linear in signed witness and sign polynomial.
+ValueRelation derived_value(const Seed& seed,const PolyVec& H,const Poly& G,
+    const std::vector<Coin>& outs,Amount public_out,const std::vector<Opening>* openings){
+    auto old=compact_value(seed,H,G,outs,public_out,openings);
+    constexpr std::size_t slack=R+1,rc=R+2,out=R+3,bc=out+R+1,m=bc-1;
+    auto pp=setup(custom(0,1,1,m),seed);pp.experimental=true;
+    pp.A.assign(m,Poly{});pp.B.assign(m,Poly{});rehash(pp);
+    // old index -> compact index. Removed slack and output amount.
+    auto idx=[](std::size_t i){return i-(i>slack?1:0)-(i>out?1:0);};
+    auto term=[](LinearConstraint& e,std::size_t poly,std::size_t j,int64_t a){if(mod(a))e.terms.emplace_back(poly*D+j,mod(a));};
+    // K is the constant term; multiplier polys have coefficients modulo Q,
+    // not p, to make the derived binary check an R_Q-linear identity.
+    Poly negone{};negone[0]=bloom::Q-1;Poly one{};one[0]=1;
+    Poly carry{};carry[0]=bloom::Q-1;carry[D-1]=bloom::Q-2; // -1+2 X^-1
+    Poly negfee=bits(public_out);for(auto& x:negfee)if(x)x=bloom::Q-1;
+    pp.derived.push_back({{{0,negone},{idx(rc),carry}},bits(MAX_AMOUNT-1)});
+    pp.derived.push_back({{{0,one},{idx(bc),carry}},negfee});
+    // Substitute coefficientwise in output commitment equations and retain
+    // zero incoming carry explicitly. The old range/balance equations become
+    // identities and are not needed. Virtual binary constraints replace them.
+    for(std::size_t j=0;j<D;++j){
+        const auto& src=old.pp.extra[3*j];LinearConstraint e;
+        int64_t rhs=src.rhs;
+        for(const auto& [i,a]:src.terms){
+            const auto poly=i/D,bit=i%D;
+            if(poly==out){
+                term(e,0,bit,a);
+                term(e,idx(bc),bit,-int64_t(a));
+                if(bit+1<D)term(e,idx(bc),bit+1,2*int64_t(a));
+                rhs+=int64_t(a)*((public_out>>bit)&1);
+            }else{require(poly!=slack,"derived substitution");term(e,idx(poly),bit,a);}
+        }
+        e.rhs=mod(rhs);pp.extra.push_back(std::move(e));
+    }
+    for(auto i:{idx(rc),idx(bc)}){LinearConstraint e;term(e,i,0,1);e.rhs=0;pp.extra.push_back(std::move(e));}
+    PolyVec w(m);
+    if(openings){
+        for(std::size_t i=0;i<old.witness.size();++i)if(i!=slack&&i!=out)w[idx(i)]=old.witness[i];
+        for(std::size_t i=0;i<pp.derived.size();++i){
+            auto v=pp.derived[i].constant;
+            for(const auto& [j,a]:pp.derived[i].terms)v=poly_add(v,poly_mul(a,w[j]));
+            require(v==old.witness[i?out:slack],"virtual amount polynomial");
+        }
+        auto flat=flatten(w);for(const auto& e:pp.extra){uint64_t a=0;for(const auto& [i,v]:e.terms)a=(a+uint64_t(v)*flat.s.at(i))%P;require(a==e.rhs,"derived linear equation");}
+    }
+    return {std::move(pp),Ring{D,Coeffs(D*D,0)},std::move(w)};
+}
 }
 
 Seed funding_id(const Seed& chain,const Seed& txid,uint32_t vout){
@@ -269,10 +317,11 @@ bool Suite::verify_member(const std::vector<Coin>& coins,const Input& in,const B
  // All ranges and conservation equations use the very same signed binary witness.
  // No refreshed commitment or separate value proof. The linear tag is deliberately
  // retained only for measuring this optimization. Never activate this suite.
-bloom::PublicParams Suite::unified_params(unsigned k,const std::vector<Coin>& outputs,Amount public_out,bool compact)const{
+bloom::PublicParams Suite::unified_params(unsigned k,const std::vector<Coin>& outputs,Amount public_out,bool compact,bool derived)const{
+    require(!derived||compact,"derived requires compact");
     require(outputs.size()<=1&&public_out<=MAX_AMOUNT&&(!outputs.empty()||public_out>0),"unified shape");
     for(const auto& c:outputs)require(valid_coin(c),"unified output");
-    auto v=compact?compact_value(seed_,H_,G_,outputs,public_out,nullptr):value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,nullptr,true);
+    auto v=derived?derived_value(seed_,H_,G_,outputs,public_out,nullptr):compact?compact_value(seed_,H_,G_,outputs,public_out,nullptr):value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,nullptr,true);
     const auto key=key_columns(), m=key+v.pp.prm.m;
     auto pp=setup(custom(k,4,2,m),seed_);pp.experimental=true;
     pp.A.assign(4*m,bloom::Poly{});pp.B.assign(2*m,bloom::Poly{});
@@ -283,6 +332,7 @@ bloom::PublicParams Suite::unified_params(unsigned k,const std::vector<Coin>& ou
     // Row four is an all-zero padding row to preserve the tested ring layout.
     pp.extra=std::move(v.pp.extra);
     for(auto& e:pp.extra)for(auto& t:e.terms)t.first+=key*bloom::D;
+    pp.derived=std::move(v.pp.derived);for(auto& d:pp.derived)for(auto& t:d.terms)t.first+=key;
     rehash(pp);return pp;
 }
 bloom::Ring Suite::unified_ring(const std::vector<Coin>& coins)const{
@@ -333,14 +383,14 @@ Bytes packed_context(const Seed& suite,const Seed& digest,const std::vector<Coin
 }
 Bytes Suite::prove_packed_lab(const bloom::Ring& ring,const Seed& digest,std::size_t index,const Owned& input,
         const std::vector<Coin>& outputs,const std::vector<Opening>& openings,Amount public_out,
-        const Coeffs& t,const Seed& rnd,bool compact,bool hinted)const{
+        const Coeffs& t,const Seed& rnd,bool compact,bool hinted,bool derived)const{
     require(ring.nd==4*bloom::D&&ring.coeffs.size()%ring.nd==0&&index<ring.size()&&
       public_key(input.secret)==input.coin.key&&tag(input.secret)==t&&
       commit(input.opening)==input.coin.commitment&&openings.size()==outputs.size(),"packed input");
-    auto pp=unified_params(depth(ring.size()),outputs,public_out,compact);
+    auto pp=unified_params(depth(ring.size()),outputs,public_out,compact,derived);
     if(hinted)bloom::enable_hints_lab(pp);
     std::vector<Opening> all{input.opening};all.insert(all.end(),openings.begin(),openings.end());
-    auto v=compact?compact_value(seed_,H_,G_,outputs,public_out,&all):value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,&all,true);
+    auto v=derived?derived_value(seed_,H_,G_,outputs,public_out,&all):compact?compact_value(seed_,H_,G_,outputs,public_out,&all):value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,&all,true);
     auto w=binary_polys(input.secret,key_columns());w.insert(w.end(),v.witness.begin(),v.witness.end());
     for(std::size_t row=0;row<4;++row){auto p=eval(pp.A,w,row);
         for(std::size_t j=0;j<bloom::D;++j)require(p[j]==ring.coeffs[index*ring.nd+row*bloom::D+j],"packed membership");}
@@ -348,10 +398,10 @@ Bytes Suite::prove_packed_lab(const bloom::Ring& ring,const Seed& digest,std::si
     require(sig.tag==t&&!sig.proof.empty()&&sig.proof.size()<=MAX_PROOF,"packed proof shape");return sig.proof;
 }
 bool Suite::verify_packed_lab(const bloom::Ring& ring,const Seed& digest,const std::vector<Coin>& outputs,
-        Amount public_out,const Coeffs& t,const Bytes& proof,bool compact,bool hinted)const{
+        Amount public_out,const Coeffs& t,const Bytes& proof,bool compact,bool hinted,bool derived)const{
     try{
         if(ring.nd!=4*bloom::D||ring.coeffs.size()%ring.nd!=0||proof.empty()||proof.size()>MAX_PROOF||!residues(t,2*bloom::D))return false;
-        auto pp=unified_params(depth(ring.size()),outputs,public_out,compact);
+        auto pp=unified_params(depth(ring.size()),outputs,public_out,compact,derived);
     if(hinted)bloom::enable_hints_lab(pp);
         return bloom::verify(pp,ring,digest,packed_context(seed_,digest,outputs,public_out,t,compact),{t,proof});
     }catch(...){return false;}
@@ -367,6 +417,12 @@ std::array<std::size_t,3> Suite::proof_bits_lab(unsigned k,const std::vector<Coi
 }
 void Suite::export_hinted_response_lab(unsigned k,const std::vector<Coin>& o,Amount fee,const Bytes& proof,std::ostream& out)const{
     bloom::export_hinted_response_lab(unified_params(k,o,fee,true).prm,proof,out);
+}
+Bytes Suite::pack_hinted_lab(unsigned k,const std::vector<Coin>& o,Amount fee,const Bytes& proof,bool derived)const{
+    return bloom::pack_hinted_lab(unified_params(k,o,fee,true,derived).prm,proof);
+}
+Bytes Suite::unpack_hinted_lab(unsigned k,const std::vector<Coin>& o,Amount fee,const Bytes& proof,bool derived)const{
+    return bloom::unpack_hinted_lab(unified_params(k,o,fee,true,derived).prm,proof);
 }
 Bytes Suite::prove_values(const std::vector<bloom::Poly>& ins,const std::vector<Coin>& outs,Amount pi,Amount po,const std::vector<Opening>& o,const Bytes& msg,const Seed& rnd)const{
     auto v=value_relation(seed_,H_,G_,ins,outs,pi,po,&o);

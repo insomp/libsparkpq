@@ -379,3 +379,73 @@ edit("src/lrs.cpp",[
 }
 std::array<std::size_t,3> proof_bits_lab(const Params& p,const std::vector<uint8_t>& proof){""")
 ])
+
+# Virtual amount polynomials: R_Q-linear substitution, no coefficient projection.
+edit("include/bloom/lrs.h",[
+    ("struct PublicParams {", """struct DerivedBinary {
+    std::vector<std::pair<std::size_t,Poly>> terms;
+    Poly constant{};
+};
+struct PublicParams {"""),
+    ("    bool hinted_lab = false;", "    bool hinted_lab = false;\n    std::vector<DerivedBinary> derived{};"),
+    ("void enable_hints_lab(PublicParams&);", """void enable_hints_lab(PublicParams&);
+std::vector<uint8_t> pack_hinted_lab(const Params&,const std::vector<uint8_t>&);
+std::vector<uint8_t> unpack_hinted_lab(const Params&,const std::vector<uint8_t>&);""")
+])
+edit("src/lrs.cpp",[
+    ("    uint32_t extra_rhs{};", "    uint32_t extra_rhs{};\n    std::vector<uint32_t> derived_gamma;"),
+    ("            r.gb = u();","            r.gb = u();\n            for(size_t i=0;i<pp.derived.size();++i)r.derived_gamma.push_back(u());"),
+    ("        PolyVec psel(k + 1);", """        PolyVec virtual_binary;
+        for(const auto& d:pp.derived){
+            Poly v=poly_mul(d.constant,b);
+            for(const auto& [j,a]:d.terms){
+                if(j>=P.m)throw std::invalid_argument("derived witness index");
+                add_to(v,poly_mul(a,x1[j]));
+            }
+            // Exact same homogeneous binary test as original witness
+            // (the global sign constraint is already included in pbin).
+            virtual_binary.push_back(poly_mul(sigma(poly_add(v,half)),poly_add(v,halfm)));
+        }
+        PolyVec psel(k + 1);"""),
+    ("            Poly q2 = poly_scale(pbin, R_.gb);",
+     "            Poly q2 = poly_scale(pbin, R_.gb);\n            for(size_t i=0;i<virtual_binary.size();++i)add_to(q2,poly_scale(virtual_binary[i],R_.derived_gamma[i]));"),
+    ("        if(pp.hinted_lab)ext.push_back(0x48);", """        if(pp.hinted_lab)ext.push_back(0x48);
+        if(!pp.derived.empty()){
+            ext.push_back(0x44);u64(pp.derived.size());
+            for(const auto& d:pp.derived){put_polys(ext,PolyVec{d.constant});u64(d.terms.size());
+                for(const auto& [i,a]:d.terms){u64(i);put_polys(ext,PolyVec{a});}}
+        }"""),
+    ("void export_hinted_response_lab(const Params& p,const std::vector<uint8_t>& proof,std::ostream& out){",
+     """namespace {
+struct HintedParts {size_t prefix;std::vector<int64_t> z1,z2,hints;};
+size_t hinted_prefix(BitReader& br,const Params& p){
+    for(size_t i=0;i<p.ncm*D;++i)codec_check(br.bits(32-HINT_DROP)<=ta_hi(Q-1));
+    (void)br.polys(1+NY);(void)br.rice_vec(RP,exact_rice(p,3));(void)br.polys(p.k);(void)br.polys(NG);
+    for(size_t i=0;i<NG*(D-2);++i)codec_check(br.bits(32)<Q);
+    (void)br.polys(2);for(unsigned i=0;i<32;++i)(void)br.bits(8);
+    codec_check(br.ok);return br.pos;
+}
+HintedParts hinted_parse(const Params& p,const std::vector<uint8_t>& proof){
+    codec_check(!proof.empty()&&proof.size()<=131072&&p.m2>p.ncm);
+    BitReader br{proof};HintedParts a;a.prefix=hinted_prefix(br,p);
+    a.z1=br.rice_vec(p.m1*D,exact_rice(p,1));a.z2=br.rice_vec((p.m2-p.ncm)*D,exact_rice(p,2));
+    a.hints=br.rice_vec(p.ncm*D,1);codec_finish(br);
+    for(auto h:a.hints)codec_check(h>=-16&&h<=16);
+    return a;
+}
+}
+std::vector<uint8_t> pack_hinted_lab(const Params& p,const std::vector<uint8_t>& proof){
+    auto a=hinted_parse(p,proof);BitWriter bw;bw.bits(0x31484e41,32);prefix_copy(bw,proof,a.prefix);
+    ans_put(bw,p,1,a.z1);ans_put(bw,p,2,a.z2);bw.rice_vec(a.hints,1);return bw.out;
+}
+std::vector<uint8_t> unpack_hinted_lab(const Params& p,const std::vector<uint8_t>& packed){
+    codec_check(!packed.empty()&&packed.size()<=131072&&p.m2>p.ncm);BitReader br{packed};
+    codec_check(br.bits(32)==0x31484e41);auto prefix=hinted_prefix(br,p)-32;
+    auto z1=ans_get(br,p,1,p.m1*D),z2=ans_get(br,p,2,(p.m2-p.ncm)*D);
+    auto h=br.rice_vec(p.ncm*D,1);codec_finish(br);
+    BitWriter bw;for(size_t i=32;i<32+prefix;++i)bw.bit((packed[i/8]>>(i%8))&1);
+    bw.rice_vec(z1,exact_rice(p,1));bw.rice_vec(z2,exact_rice(p,2));bw.rice_vec(h,1);
+    codec_check(bw.out.size()<=131072&&pack_hinted_lab(p,bw.out)==packed);return bw.out;
+}
+void export_hinted_response_lab(const Params& p,const std::vector<uint8_t>& proof,std::ostream& out){""")
+])
