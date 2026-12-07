@@ -1,0 +1,29 @@
+{
+  "public_inputs_copied": [
+    "chain.pub",
+    "funding.public",
+    "matrix.bin",
+    "native-funding-root.pub",
+    "out0.pub",
+    "out1.pub",
+    "ring.bin",
+    "suite.pub"
+  ],
+  "native_funding_mints_verified": 64,
+  "private_inputs_copied": 0,
+  "proofs_checked_per_honest_run": 4,
+  "fresh_process_honest_runs": 2,
+  "rejected_public_record_changes": [
+    "chain",
+    "suite",
+    "funding_checkpoint",
+    "output_public_key",
+    "output_commitment",
+    "output_ciphertext",
+    "output_delivery_slot",
+    "public_tag",
+    "cover_order",
+    "duplicate_cover_identity",
+    "noncanonical_cover_field"
+  ]
+}

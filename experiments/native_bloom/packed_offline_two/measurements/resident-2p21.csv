@@ -1,0 +1,2 @@
+members,rank,backend,threads,round_bits,nominal_key_coefficients,source_secret_bits,ring_bytes,witness_polys,randomness_rank,proof_bytes,encoded_bytes,output_bytes,total_bytes,prove_ms,verify_ms,decode_ms,ring_build_ms,digest_ms,verified
+2097152,8,avx512,4,8,512,1024,1073741824,131,66,33557,33452,64,33516,340.926,231.77,2.84356,23656.2,5494.58,1

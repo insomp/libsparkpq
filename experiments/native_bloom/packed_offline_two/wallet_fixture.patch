@@ -1,0 +1,41 @@
+--- a/experiments/native_bloom/packed_module_bench.cpp
++++ b/experiments/native_bloom/packed_module_bench.cpp
+@@ -72,7 +72,12 @@
+     }return out;
+ }
+ struct Fixture {PublicParams pp;SecretKey sk;PolyVec w;Bytes message;std::vector<uint16_t> tag,column;Bytes rounded;PolyVec states,keys;double domain;};
+-Fixture fixture(const Profile& f,unsigned profile,unsigned k,Amount input,Amount fee,unsigned round_bits,unsigned rank,bool flip_unused=false){
++// Optional native wallet inputs for the two-coin research conformance driver.
++struct WalletOpeningLab {
++    PolyVec ownership_matrix, input_secret, input_blind, output_blind, H;
++    Poly G{};
++};
++Fixture fixture(const Profile& f,unsigned profile,unsigned k,Amount input,Amount fee,unsigned round_bits,unsigned rank,bool flip_unused=false,const WalletOpeningLab* wallet=nullptr){
+     check(input>fee&&input<=MAX,"amount");
+     const auto output=input-fee;
+     const size_t kp=f.r+f.mask,ib=f.shared?f.r:kp,ob=kp+(f.shared?0:f.blind),u=ob+f.blind,rc=u+1,bc=u+2,base=u+3,hbase=base+2*round_bits,m=hbase+rank;
+@@ -100,6 +105,16 @@
+     if(flip_unused)w[f.r+1][63]^=1;
+     if(!f.shared)sample(w,ib,f.blind,f.alphabet,seed(3000+profile),f.group);
+     sample(w,ob,f.blind,f.alphabet,seed(4000+profile),f.group);
++    if(wallet) {
++        check(!f.group && !f.shared && !f.alphabet && wallet->ownership_matrix.size()==2*kp &&
++              wallet->input_secret.size()==kp && wallet->input_blind.size()==f.blind &&
++              wallet->output_blind.size()==f.blind && wallet->H.size()==f.blind,"wallet opening dimensions");
++        for(size_t row=0;row<2;++row)for(size_t j=0;j<kp;++j)
++            pp.A[row*m+j]=wallet->ownership_matrix[row*kp+j];
++        std::copy(wallet->input_secret.begin(),wallet->input_secret.end(),w.begin());
++        std::copy(wallet->input_blind.begin(),wallet->input_blind.end(),w.begin()+ib);
++        std::copy(wallet->output_blind.begin(),wallet->output_blind.end(),w.begin()+ob);
++    }
+     if(f.alphabet){
+         pp.norm_groups_lab.push_back({0,f.r,f.r*square(f.alphabet)});
+         if(f.group&&f.shared){
+@@ -117,6 +132,7 @@
+         a=x/2;b=y/2;if(j+1<D){w[rc][j+1]=uint32_t(a);w[bc][j+1]=uint32_t(b);}
+     }check(a==0&&b==0,"carry overflow");
+     Shake128 rng(seed(5000+profile));PolyVec H(f.blind);for(auto& h:H)h=randomp(rng);auto G=randomp(rng);
++    if(wallet){H=wallet->H;G=wallet->G;}
+     auto inC=poly_add(poly_mul(G,w[u]),sum(H,w,ib));for(auto& x:inC)x%=P;
+     auto outC=poly_add(poly_mul(G,W),sum(H,w,ob));for(auto& x:outC)x%=P;
+     // Same H,G for input and output, including in shared-mask variants.

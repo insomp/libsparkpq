@@ -1,0 +1,36 @@
+name: Packed rank-8 offline payments in RAM
+on:
+  push:
+    branches: [research/packed-offline-two-coin]
+    paths:
+      - "experiments/native_bloom/packed_offline_two/*.sh"
+      - "experiments/native_bloom/packed_offline_two/*.cpp"
+      - "experiments/native_bloom/packed_offline_two/*.hpp"
+      - "experiments/native_bloom/packed_offline_two/*.patch"
+      - ".github/workflows/packed-offline-two-coin.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  resident:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libboost-dev libssl-dev
+      - name: Run full-size resident proof and public verification
+        working-directory: experiments/native_bloom/packed_offline_two
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk '/MemAvailable:/ { if ($2 < 11*1024*1024) exit 1 }' /proc/meminfo
+          FOLD_THREADS=4 bash reproduce.sh "$RUNNER_TEMP/packed-results" 6
+      - name: Preserve aggregate measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packed-offline-rank8-full-results
+          path: ${{ runner.temp }}/packed-results/*.log
+          if-no-files-found: ignore

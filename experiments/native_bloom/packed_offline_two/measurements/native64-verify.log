@@ -1,0 +1,5 @@
+verified world=0 slot=0 decode_verify_ms=86.7091
+verified world=0 slot=1 decode_verify_ms=53.3826
+verified world=1 slot=0 decode_verify_ms=53.0292
+verified world=1 slot=1 decode_verify_ms=52.4727
+PASS members=64 ring_bytes=32768 proofs=4 public_verifications=4 fresh_reuse_rejections=4 altered_spend_controls=3

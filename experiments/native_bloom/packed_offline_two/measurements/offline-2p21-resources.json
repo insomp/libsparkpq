@@ -1,0 +1,14 @@
+[
+  {
+    "mode": "prove",
+    "exit": 0,
+    "max_rss_kib": 1101936,
+    "process_major_faults": 0
+  },
+  {
+    "mode": "verify",
+    "exit": 0,
+    "max_rss_kib": 1106972,
+    "process_major_faults": 0
+  }
+]
