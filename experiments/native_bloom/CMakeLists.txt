@@ -1,0 +1,27 @@
+# Opt-in, research only. No upstream sources are stored in libsparkpq.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(Threads REQUIRED)
+set(BLOOM_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/prepare.py"
+    "${SPARKPQ_BLOOM_SOURCE_DIR}" "${BLOOM_GENERATED}"
+    RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "Pinned BLOOM source preparation failed")
+endif()
+add_library(sparkpq_bloom_experiment STATIC
+    "${BLOOM_GENERATED}/src/lrs.cpp"
+    "${BLOOM_GENERATED}/src/arith.cpp"
+    "${BLOOM_GENERATED}/src/shake.cpp"
+    native.cpp)
+target_include_directories(sparkpq_bloom_experiment PUBLIC "${BLOOM_GENERATED}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(sparkpq_bloom_experiment PUBLIC cxx_std_20)
+target_link_libraries(sparkpq_bloom_experiment PUBLIC Threads::Threads)
+target_compile_options(sparkpq_bloom_experiment PRIVATE -ffp-contract=off)
+if(SPARKPQ_SANITIZERS)
+    target_compile_options(sparkpq_bloom_experiment PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(sparkpq_bloom_experiment PUBLIC -fsanitize=address,undefined)
+endif()
+add_executable(sparkpq_native_bloom_tests test.cpp)
+target_link_libraries(sparkpq_native_bloom_tests PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_native_bloom_tests COMMAND sparkpq_native_bloom_tests)
+set_tests_properties(sparkpq_native_bloom_tests PROPERTIES TIMEOUT 300)
