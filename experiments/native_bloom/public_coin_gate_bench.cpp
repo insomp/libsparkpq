@@ -200,7 +200,37 @@ bool canonical(const uint16_t* c){
     for(size_t j=0;j<D;++j)if(c[3*D+j]!=h[j])return false;
     return true;
 }
+// Deterministic laboratory fixtures only. No user keys, chain access or
+// externally supplied wallet material. Vary the amount to obtain distinct,
+// canonical public coins while preserving the same recipient key.
+int export_security_fixtures(){
+    const Profile f{"binary-reference",0,16,40,24,false,false,false};
+    auto emit=[](const auto& v){std::cout<<"[";bool first=true;for(auto x:v){if(!first)std::cout<<",";first=false;std::cout<<uint64_t(x);}std::cout<<"]";};
+    std::cout<<"{\"degree\":"<<D<<",\"modulus\":"<<P<<",\"profiles\":[";
+    bool first=true;
+    for(unsigned rb:{4u,8u,12u}){
+        if(!first)std::cout<<",";first=false;
+        auto ref=fixture(f,0,0,1000,10,rb);
+        std::cout<<"{\"round_bits\":"<<rb<<",\"expected_lab_key\":";emit(ref.states[1]);
+        std::cout<<",\"samples\":[";
+        for(unsigned j=0;j<16;++j){
+            auto x=fixture(f,0,0,1000+137*j,10,rb,(j%2)==1);
+            check(x.states[1]==ref.states[1],"recipient key changed");
+            check(canonical(x.column.data()),"noncanonical fixture");
+            if(j)std::cout<<",";
+            std::cout<<"{\"input\":";emit(x.states[0]);
+            std::vector<uint16_t> y;
+            for(size_t i=0;i<x.rounded.size();i+=(rb<8?2:1))
+                y.push_back(uint16_t(x.rounded[i])|(rb<8?uint16_t(x.rounded[i+1])<<8:0));
+            check(y.size()==D,"rounded size");
+            std::cout<<",\"rounded\":";emit(y);std::cout<<"}";
+        }
+        std::cout<<"]}";
+    }
+    std::cout<<"]}\n";return 0;
+}
 int main(int argc,char** argv){try{
+    if(argc==2&&std::string(argv[1])=="--security-fixtures")return export_security_fixtures();
     unsigned k=argc>1?unsigned(std::stoul(argv[1])):0,threads=argc>2?unsigned(std::stoul(argv[2])):1;
     uint64_t budget=argc>3?std::stoull(argv[3]):1;
     check(k<=6&&threads>=1&&threads<=64&&budget>=1&&budget<=1024,"arguments");

@@ -1,0 +1,30 @@
+name: BLOOM-U public-coin synthetic LWR security diagnostic
+on:
+  push:
+    branches: [research/bloom-unified]
+    paths:
+      - 'experiments/security_probe/public_coin_lwr.py'
+      - '.github/workflows/public-coin-security.yml'
+  workflow_dispatch:
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone https://github.com/reubenyap/bloom-lrs.git "$RUNNER_TEMP/bloom-lrs"
+      - run: sudo apt-get update && sudo apt-get install -y libboost-dev python3-numpy python3-fpylll
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$RUNNER_TEMP/bloom-lrs"
+      - run: cmake --build build --target sparkpq_bloom_public_coin_gate --parallel 2
+      - name: Synthetic labelled-payment security test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          build/experiments/native_bloom/sparkpq_bloom_public_coin_gate --security-fixtures > results/synthetic.json
+          /usr/bin/python3 experiments/security_probe/public_coin_lwr.py results/synthetic.json results/security.json | tee results/security.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-coin-synthetic-security
+          path: results/
