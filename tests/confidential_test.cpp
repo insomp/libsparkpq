@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 using namespace sparkpq;using namespace sparkpq::confidential;
 namespace {
 int checks=0;
