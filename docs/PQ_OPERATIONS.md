@@ -10,6 +10,8 @@ MintPQ consumes authenticated transparent funding, creates arbitrary positive co
 
 ## Additional cryptography (not another LRS)
 
+The shared-selector research extension and executable reference are specified in [SHARED_SELECTOR.md](SHARED_SELECTOR.md). The C++ boundary now requires `LinkedBloomBackend` and one selector commitment per input; plain LRS verification is insufficient. The complete actual BLOOM linkage provider is still missing.
+
 Candidate commitment: C = Com(v;r) with hiding and computational binding based on reviewed post-quantum assumptions, e.g. an appropriately parameterized lattice commitment. Do not instantiate C with an elliptic-curve Pedersen commitment. Each output proof must enforce canonical commitments, knowledge of valid openings and 1 <= v <= MAX_MONEY; recipient registration/possession constraints must also be specified. Mint proves sum(v_out) = funding - fee as integers.
 
 For spend input i, let its BLOOM witness be (s_i,j_i), with selected public key P[j_i] and tag u_i = B*s_i mod p. The linked value proof must enforce **the very same** witness/selector, and that C[j_i] opens to v_i. All values are bounded and the proof enforces integer conservation:

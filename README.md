@@ -115,3 +115,7 @@ MIT, chosen to align with Firo's repository license. The code is newly written r
 ## Arbitrary-amount Spark PQ
 
 See [PQ_OPERATIONS.md](docs/PQ_OPERATIONS.md). The denomination pool has been removed from this branch. The confidential transaction laboratory has no public per-coin amount field, and requires both the exact BLOOM LRS and linked post-quantum value verifier. Neither actual provider is supplied.
+
+## Shared-selector value proof experiment
+
+See [SHARED_SELECTOR.md](docs/SHARED_SELECTOR.md) and `experiments/linked_value/`. The independent proof reference implements the amount and selector-opening relation only; it is not another LRS and cannot authorize spending. The C++ model requires a selector-aware BLOOM verifier. Toy commitment parameters and experimental proof size are not suitable for deployment.

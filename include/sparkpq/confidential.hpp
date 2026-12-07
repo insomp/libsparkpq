@@ -13,6 +13,7 @@ struct MintPQ { Id funding{}; Amount fee{}; std::vector<Coin> coins; Bytes value
 struct SpendPQ {
     Id anchor{}; Amount fee{}; std::vector<Signature> inputs;
     std::vector<Coin> coins; std::vector<Payment> exits; Bytes value_proof;
+    std::vector<Bytes> selectors; // one canonical commitment per ordered input
 };
 using Operation = std::variant<MintPQ,SpendPQ>;
 struct Block { Id id{}, parent{}; std::uint64_t height{}; std::vector<Operation> operations; };
@@ -22,9 +23,21 @@ struct Config {
     std::size_t commitment_bytes{}, max_note_bytes{4096}, max_value_proof_bytes{65536};
     std::uint64_t activation_height{1}; Network network{Network::Mainnet};
     bool research_regtest_opt_in{false};
+    std::size_t selector_bytes{}; // pinned by the composed suite
 };
 enum class Result { Ok, Disabled, BadTip, Invalid, Funding, Balance, DuplicateKey,
                     DuplicateTag, InvalidProof, ResourceLimit, BackendError };
+// Exact BLOOM extension required: the SAME membership witness opens the
+// public selector commitment. Plain ProofBackend is intentionally insufficient.
+// A message signature over D alone does NOT prove this relation. The extended
+// proof must enforce one-hot selector equality and use the pinned value suite.
+class LinkedBloomBackend : public ProofBackend {
+public:
+    virtual bool supports_linkage(const Config&) const = 0;
+    virtual bool valid_selector(const Config&, ByteView selector) const = 0;
+    virtual bool verify_linked(const Config&, const Statement&, ByteView selector,
+                               ByteView proof) const = 0;
+};
 // REQUIRED independent reviewed PQ amount-proof provider, NOT an alternate LRS.
 // All output commitments must bind canonical keys and bounded positive values.
 // Mint proves sum(outputs) == authenticated funding - fee, as integers.
@@ -43,7 +56,7 @@ public:
 class Pool final {
 public:
     Pool(Config, Id genesis, std::map<Id,Amount> funding_fixture,
-         std::shared_ptr<const ProofBackend> bloom = {},
+         std::shared_ptr<const LinkedBloomBackend> bloom = {},
          std::shared_ptr<const ValueVerifier> values = {});
     Result connect(const Block&);
     Result disconnect(const Id&);
@@ -63,7 +76,7 @@ private:
         std::map<Id,Amount> funding; std::vector<Coin> coins;
         std::set<Bytes> keys,tags;
     };
-    Config config_; std::shared_ptr<const ProofBackend> bloom_;
+    Config config_; std::shared_ptr<const LinkedBloomBackend> bloom_;
     std::shared_ptr<const ValueVerifier> values_; Engine engine_;
     State state_; std::vector<State> undo_;
     bool add(Amount&,Amount) const noexcept;

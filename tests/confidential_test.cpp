@@ -9,9 +9,13 @@ void check(bool x){++checks;if(!x)throw std::runtime_error("check "+std::to_stri
 Id id(Byte x){Id a{};a[0]=x;return a;}
 Bytes frame(const Statement& s){Bytes out;write_research_statement(s,[&](ByteView b){out.insert(out.end(),b.begin(),b.end());});return out;}
 // Publicly forgeable test doubles; commitments disclose amounts in tests only.
-class FakeBloom final:public ProofBackend{
+class FakeBloom final:public LinkedBloomBackend{
 public:
  bool supports(const Profile&)const override{return true;}
+ bool supports_linkage(const Config& c)const override{return c.selector_bytes==1;}
+ bool valid_selector(const Config&,ByteView d)const override{return d.size()==1&&d[0]!=0;}
+ // Test-only identity encoding; NOT a hiding selector or actual BLOOM.
+ bool verify_linked(const Config&,const Statement& s,ByteView d,ByteView p)const override{return d.size()==1&&s.tag.size()==1&&d[0]==s.tag[0]&&verify(s,p);}
  bool valid_key(const Profile&,ByteView k)const override{return k.size()==1&&k[0]!=0;}
  bool valid_tag(const Profile&,ByteView t)const override{return t.size()==1&&t[0]!=0;}
  Bytes derive_tag(const Profile&,ByteView s)const override{return {s[0]};}
@@ -31,15 +35,15 @@ public:
    if(tx.value_proof!=Bytes(msg.begin(),msg.end())||tags.size()!=tx.inputs.size())return false;
    Amount in=0,out=tx.fee;
    // Toy identity tag=key is NOT private; models same-coin linkage only.
-   for(auto& t:tags){auto k=t.bytes();auto it=std::find_if(ring.begin(),ring.end(),[&](auto& coin){return coin.key==Bytes(k.begin(),k.end());});if(it==ring.end()||!add(in,reveal(*it),c.max_money))return false;}
+   for(std::size_t j=0;j<tags.size();++j){auto& t=tags[j];auto k=t.bytes();if(tx.selectors[j]!=Bytes(k.begin(),k.end()))return false;auto it=std::find_if(ring.begin(),ring.end(),[&](auto& coin){return coin.key==Bytes(k.begin(),k.end());});if(it==ring.end()||!add(in,reveal(*it),c.max_money))return false;}
    for(auto& p:tx.exits)if(!add(out,p.amount,c.max_money))return false;
    return outputs(out,tx.coins,c.max_money)&&in==out;
  }
 };
-Config config(){return {id(1),id(8),{id(2),1,1,1,256,65536,4096},2100000000000000ULL,8,128,65536,1,Network::Regtest,true};}
+Config config(){return {id(1),id(8),{id(2),1,1,1,256,65536,4096},2100000000000000ULL,8,128,65536,1,Network::Regtest,true,1};}
 Signature input(Byte k){return {id(2),id(1),{k},{}};}
 void prove(MintPQ& t,const Pool& p){auto m=p.message(t);check(bool(m));t.value_proof=*m;}
-void prove(SpendPQ& t,const Pool& p,const Config& c){auto m=p.message(t);check(bool(m));auto keys=p.ring_keys();for(auto& in:t.inputs){Statement s{c.profile,c.chain,{keys},*m,in.tag};in.proof=frame(s);}t.value_proof=*m;}
+void prove(SpendPQ& t,const Pool& p,const Config& c){if(t.selectors.empty())for(const auto& in:t.inputs)t.selectors.push_back(in.tag);auto m=p.message(t);check(bool(m));auto keys=p.ring_keys();for(auto& in:t.inputs){Statement s{c.profile,c.chain,{keys},*m,in.tag};in.proof=frame(s);}t.value_proof=*m;}
 }
 int main(){try{
  auto c=config();auto bloom=std::make_shared<FakeBloom>();auto vals=std::make_shared<FakeValues>();
@@ -61,7 +65,9 @@ int main(){try{
  check(p.connect(first)==Result::Ok);check(p.outstanding()==a+b&&p.released()==fee&&p.ring_keys()==Bytes({1,2}));
  // One mixed-value anonymity set. Spend 1.23456789 FIRO and make two fresh outputs.
  SpendPQ s{id(10),10,{input(1)},{coin(3,1),coin(4,100000001)},{{a-100000012,{42}}},{}};prove(s,p,c);
- auto bads=s;bads.coins[1].commitment=amount(100000002);prove(bads,p,c);check(p.connect({id(11),id(10),2,{bads}})==Result::InvalidProof);
+ auto bads=s;bads.selectors.clear();check(!p.message(bads));
+ bads=s;bads.selectors={{2}};prove(bads,p,c);check(p.connect({id(11),id(10),2,{bads}})==Result::InvalidProof);
+ bads=s;bads.coins[1].commitment=amount(100000002);prove(bads,p,c);check(p.connect({id(11),id(10),2,{bads}})==Result::InvalidProof);
  // Attack: authorize the low-value coin while claiming the higher-value coin's balance.
  bads={id(10),10,{input(1)},{coin(3,b-10)},{},{}};prove(bads,p,c);check(p.connect({id(11),id(10),2,{bads}})==Result::InvalidProof);
  bads=s;bads.coins[0].note[0]^=1;check(p.connect({id(11),id(10),2,{bads}})==Result::InvalidProof);
@@ -76,5 +82,5 @@ int main(){try{
  check(p.disconnect(id(11))==Result::Ok);check(p.coin_count()==2&&!p.spent(Bytes{1})&&p.outstanding()==a+b);
  check(p.disconnect(id(10))==Result::Ok);check(p.coin_count()==0&&p.outstanding()==0&&p.released()==0&&p.funding_available(id(3)));
  check(p.connect(first)==Result::Ok);check(p.connect({id(11),id(10),2,{s}})==Result::Ok);
- std::cout<<"PASS "<<checks<<" arbitrary amount checks (forgeable test-only providers)\n";return 0;
+ std::cout<<"PASS "<<checks<<" arbitrary amount and selector-linkage checks (forgeable test-only providers)\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

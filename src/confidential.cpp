@@ -17,11 +17,11 @@ void field(Bytes& out,ByteView b){integer(out,b.size(),4);append(out,b);}
 void domain(Bytes& out,std::string_view s,const Config& c){append(out,{reinterpret_cast<const Byte*>(s.data()),s.size()});append(out,c.chain);append(out,c.profile.parameter_id);append(out,c.value_suite);}
 void coin_fields(Bytes& out,const Coin& c){field(out,c.key);field(out,c.commitment);field(out,c.note);}
 }
-Pool::Pool(Config c,Id genesis,std::map<Id,Amount> funds,std::shared_ptr<const ProofBackend> bloom,std::shared_ptr<const ValueVerifier> values)
+Pool::Pool(Config c,Id genesis,std::map<Id,Amount> funds,std::shared_ptr<const LinkedBloomBackend> bloom,std::shared_ptr<const ValueVerifier> values)
     :config_(std::move(c)),bloom_(std::move(bloom)),values_(std::move(values)),engine_(config_.profile,config_.chain,bloom_){
     if(!nonzero(genesis)||!nonzero(config_.value_suite)||config_.max_money==0||config_.profile.key_bytes>1024||
        config_.profile.tag_bytes>1024||config_.commitment_bytes==0||config_.commitment_bytes>4096||
-       config_.max_note_bytes==0||config_.max_note_bytes>4096||config_.max_value_proof_bytes==0||
+       config_.selector_bytes==0||config_.selector_bytes>4096||config_.max_note_bytes==0||config_.max_note_bytes>4096||config_.max_value_proof_bytes==0||
        config_.max_value_proof_bytes>RESEARCH_MAX_FIELD_BYTES||funds.size()>MAX_FUNDING)throw std::invalid_argument("pool configuration");
     Amount total=0;for(const auto& [id,value]:funds)if(!nonzero(id)||value==0||!add(total,value))throw std::invalid_argument("funding fixture");
     state_.tip=genesis;state_.funding=std::move(funds);
@@ -32,14 +32,16 @@ Bytes Pool::ring_keys()const {Bytes out;for(const auto& c:state_.coins)append(ou
 bool Pool::spent(ByteView t)const{return state_.tags.contains(Bytes(t.begin(),t.end()));}
 std::optional<Bytes> Pool::message(const MintPQ& tx)const{
     if(!nonzero(tx.funding)||tx.coins.empty()||tx.coins.size()>MAX_ITEMS||tx.fee>config_.max_money)return std::nullopt;
-    Bytes out;domain(out,"FiroPQ/research/confidential/mint/v1",config_);append(out,tx.funding);integer(out,tx.fee,8);integer(out,tx.coins.size(),4);
+    Bytes out;domain(out,"FiroPQ/research/confidential/linked-mint/v2",config_);append(out,tx.funding);integer(out,tx.fee,8);integer(out,tx.coins.size(),4);
     for(const auto& c:tx.coins){if(!coin_shape(c))return std::nullopt;coin_fields(out,c);if(out.size()>config_.profile.max_message_bytes)return std::nullopt;}
     return out;
 }
 std::optional<Bytes> Pool::message(const SpendPQ& tx)const{
-    if(tx.anchor!=state_.tip||tx.inputs.empty()||tx.inputs.size()>MAX_ITEMS||tx.coins.size()>MAX_ITEMS||tx.exits.size()>MAX_ITEMS||(tx.coins.empty()&&tx.exits.empty())||tx.fee>config_.max_money)return std::nullopt;
-    Bytes out;domain(out,"FiroPQ/research/confidential/spend/v1",config_);append(out,tx.anchor);integer(out,tx.fee,8);integer(out,tx.inputs.size(),4);
-    for(const auto& in:tx.inputs){if(in.parameter_id!=config_.profile.parameter_id||in.chain_id!=config_.chain||in.tag.size()!=config_.profile.tag_bytes)return std::nullopt;field(out,in.tag);}
+    if(tx.anchor!=state_.tip||tx.selectors.size()!=tx.inputs.size()||tx.inputs.empty()||tx.inputs.size()>MAX_ITEMS||tx.coins.size()>MAX_ITEMS||tx.exits.size()>MAX_ITEMS||(tx.coins.empty()&&tx.exits.empty())||tx.fee>config_.max_money)return std::nullopt;
+    Bytes out;domain(out,"FiroPQ/research/confidential/linked-spend/v2",config_);append(out,tx.anchor);integer(out,tx.fee,8);integer(out,tx.inputs.size(),4);
+    for(std::size_t i=0;i<tx.inputs.size();++i){const auto& in=tx.inputs[i];const auto& d=tx.selectors[i];
+        if(in.parameter_id!=config_.profile.parameter_id||in.chain_id!=config_.chain||in.tag.size()!=config_.profile.tag_bytes||d.size()!=config_.selector_bytes)return std::nullopt;
+        field(out,in.tag);field(out,d);if(out.size()>config_.profile.max_message_bytes)return std::nullopt;}
     integer(out,tx.coins.size(),4);for(const auto& c:tx.coins){if(!coin_shape(c))return std::nullopt;coin_fields(out,c);if(out.size()>config_.profile.max_message_bytes)return std::nullopt;}
     integer(out,tx.exits.size(),4);for(const auto& p:tx.exits){if(p.amount==0||p.amount>config_.max_money||p.script.empty()||p.script.size()>MAX_SCRIPT)return std::nullopt;integer(out,p.amount,8);field(out,p.script);}
     if(out.size()>config_.profile.max_message_bytes)return std::nullopt;
@@ -68,11 +70,15 @@ Result Pool::spend(State& next,const SpendPQ& tx)const{
     Amount public_out=tx.fee;for(const auto& p:tx.exits)if(!add(public_out,p.amount))return Result::Balance;
     if(public_out>next.outstanding)return Result::Balance;
     const auto ring=ring_keys();std::vector<VerifiedTag> verified;verified.reserve(tx.inputs.size());
-    for(const auto& in:tx.inputs){if(in.proof.size()>MAX_LRS)return Result::ResourceLimit;
+    for(std::size_t i=0;i<tx.inputs.size();++i){const auto& in=tx.inputs[i];
+        if(in.proof.size()>MAX_LRS)return Result::ResourceLimit;
         if(next.tags.contains(in.tag))return Result::DuplicateTag;
         auto v=engine_.verify({ring},*msg,in);if(v.status==Status::BackendUnavailable)return Result::Disabled;
         if(v.status==Status::BackendError)return Result::BackendError;
         if(v.status!=Status::Ok||!v.tag)return Result::InvalidProof;
+        const Statement statement{config_.profile,config_.chain,{ring},*msg,in.tag};
+        if(!bloom_->valid_selector(config_,tx.selectors[i])||
+           !bloom_->verify_linked(config_,statement,tx.selectors[i],in.proof))return Result::InvalidProof;
         next.tags.emplace(v.tag->bytes().begin(),v.tag->bytes().end());verified.push_back(std::move(*v.tag));}
     // This MUST validate range, integer conservation AND the actual selected
     // member for every verified tag, in the exact immutable parent ring.
@@ -85,7 +91,7 @@ Result Pool::connect(const Block& b){
     if(state_.height==std::numeric_limits<std::uint64_t>::max()||b.parent!=state_.tip||b.height!=state_.height+1||!nonzero(b.id)||b.id==b.parent)return Result::BadTip;
     if(config_.network!=Network::Regtest||!config_.research_regtest_opt_in||b.height<config_.activation_height||!bloom_||!values_)return Result::Disabled;
     if(b.operations.size()>MAX_OPS||undo_.size()>=MAX_HISTORY)return Result::ResourceLimit;
-    try{if(!bloom_->supports(config_.profile)||!values_->supports(config_))return Result::Disabled;State next=state_;
+    try{if(!bloom_->supports(config_.profile)||!bloom_->supports_linkage(config_)||!values_->supports(config_))return Result::Disabled;State next=state_;
         for(const auto& op:b.operations){auto r=std::visit([&](const auto& t){using T=std::decay_t<decltype(t)>;if constexpr(std::is_same_v<T,MintPQ>)return mint(next,t);else return spend(next,t);},op);if(r!=Result::Ok)return r;}
         next.height=b.height;next.tip=b.id;undo_.push_back(state_);state_=std::move(next);return Result::Ok;
     }catch(...){return Result::BackendError;}
