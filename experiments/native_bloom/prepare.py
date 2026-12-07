@@ -716,3 +716,35 @@ edit("src/lrs.cpp",[
         }
         tr.absorb(90, ext);""")
 ])
+
+# Sum-of-products gate. No additional key or product message commitments.
+edit("include/bloom/lrs.h",[
+    ("    Poly public_value{};\n};\nstruct PublicParams {",
+     """    Poly public_value{};
+    std::vector<std::pair<size_t,std::vector<std::pair<size_t,Poly>>>> products_lab{};
+};
+struct PublicParams {""")
+])
+edit("src/lrs.cpp",[
+    ("            branch_rel.push_back(v);",
+     """            for(const auto& [index,terms]:g.products_lab){
+                if(index>=m&&index-m>=P.gate_states_lab)throw std::invalid_argument("product factor");
+                const auto& a=index<m?x1[index]:xm[rows.state(index-m)];
+                add_to(v,poly_mul(a,eval(terms)));
+            }
+            branch_rel.push_back(v);"""),
+    ("        if(!pp.member_state_rows_lab.empty()){",
+     """        bool extended_products=false;
+        for(const auto& g:pp.branch_gates_lab)extended_products|=!g.products_lab.empty();
+        if(extended_products){
+            ext.push_back(0x50);u64(pp.branch_gates_lab.size());
+            for(const auto& g:pp.branch_gates_lab){
+                u64(g.products_lab.size());
+                for(const auto& [index,terms]:g.products_lab){
+                    u64(index);u64(terms.size());
+                    for(const auto& [j,a]:terms){u64(j);put_polys(ext,PolyVec{a});}
+                }
+            }
+        }
+        if(!pp.member_state_rows_lab.empty()){""")
+])

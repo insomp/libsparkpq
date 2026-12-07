@@ -1,0 +1,52 @@
+name: BLOOM-U higher-rank module product research
+on:
+  push:
+    branches: [research/bloom-unified]
+    paths:
+      - 'experiments/native_bloom/module_lwr_bench.cpp'
+      - 'experiments/security_probe/module_lwr_screen.py'
+      - '.github/workflows/module-lwr.yml'
+  workflow_dispatch:
+jobs:
+  module:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone https://github.com/reubenyap/bloom-lrs.git "$RUNNER_TEMP/bloom-lrs"
+      - run: sudo apt-get update && sudo apt-get install -y libboost-dev time
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$RUNNER_TEMP/bloom-lrs"
+      - run: cmake --build build --target sparkpq_bloom_module_lwr sparkpq_native_bloom_tests --parallel 2
+      - name: Regression, smoke and bounded ring benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          lscpu > results/cpu.txt
+          python3 experiments/security_probe/module_lwr_screen.py | tee results/surrogate.csv
+          build/experiments/native_bloom/sparkpq_native_bloom_tests | tee results/regression.log
+          build/experiments/native_bloom/sparkpq_bloom_module_lwr 0 1 1 | tee results/smoke.csv
+          available=$(awk '/MemAvailable:/{print $2}' /proc/meminfo)
+          budget=$((available/1024/1024))
+          if [[ -f /sys/fs/cgroup/memory.max ]]; then
+            limit=$(cat /sys/fs/cgroup/memory.max)
+            if [[ "$limit" != max ]] && (( limit/1024/1024/1024 < budget )); then
+              budget=$((limit/1024/1024/1024))
+            fi
+          fi
+          if (( budget >= 7 )); then
+            /usr/bin/time -v -o results/peak-rss.txt build/experiments/native_bloom/sparkpq_bloom_module_lwr 5 4 7 | tee results/scale21.csv
+          else
+            echo "2^21 skipped: available memory $budget GiB" | tee results/blocker21.txt
+            build/experiments/native_bloom/sparkpq_bloom_module_lwr 4 4 2 | tee results/scale18.csv
+          fi
+          if (( budget >= 45 )); then
+            /usr/bin/time -v -o results/peak-rss24.txt build/experiments/native_bloom/sparkpq_bloom_module_lwr 6 4 45 | tee results/scale24.csv
+          else
+            echo "Exact 2^24 skipped: available $budget GiB; rank 16 needs >=43.25 GiB including overhead" | tee results/blocker24.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bloom-u-module-lwr-results
+          path: results/
