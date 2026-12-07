@@ -1,0 +1,61 @@
+--- packed_bench_with_wallet.inc
++++ packed_bench_with_wallet.inc
+@@ -77,10 +77,11 @@
+     PolyVec ownership_matrix, input_secret, input_blind, output_blind, H;
+     Poly G{};
+ };
+-Fixture fixture(const Profile& f,unsigned profile,unsigned k,Amount input,Amount fee,unsigned round_bits,unsigned rank,bool flip_unused=false,const WalletOpeningLab* wallet=nullptr){
++Fixture fixture(const Profile& f,unsigned profile,unsigned k,Amount input,Amount fee,unsigned round_bits,unsigned rank,bool flip_unused=false,const WalletOpeningLab* wallet=nullptr, bool bounded_remainder=false){
+     check(input>fee&&input<=MAX,"amount");
+     const auto output=input-fee;
+-    const size_t kp=f.r+f.mask,ib=f.shared?f.r:kp,ob=kp+(f.shared?0:f.blind),u=ob+f.blind,rc=u+1,bc=u+2,base=u+3,hbase=base+2*round_bits,m=hbase+rank;
++    const size_t rounding_polys=round_bits+(bounded_remainder?1:round_bits);
++    const size_t kp=f.r+f.mask,ib=f.shared?f.r:kp,ob=kp+(f.shared?0:f.blind),u=ob+f.blind,rc=u+1,bc=u+2,base=u+3,hbase=base+rounding_polys,m=hbase+rank;
+     check(!f.shared||f.mask>=f.blind,"shared subset");
+     auto p=make_params(1,k,true);p.n=3+packed_rows(rank);p.nB=0;p.m=m;p.m1=m+k+1;
+     const uint64_t norm=f.alphabet?(u*square(f.alphabet)+3*D+k+1):(m*D+k+1);
+@@ -181,15 +182,40 @@
+     const unsigned bucket=1u<<round_bits;
+     const size_t rem=base,slack=base+round_bits;
+     for(unsigned bit=0;bit<round_bits;++bit)gate.out.emplace_back(rem+bit,scalar(1u<<bit));
++    const unsigned half = bucket / 2;
++    const unsigned deficit = (bucket - P % bucket) % bucket;
++    if (bounded_remainder) {
++        check(deficit < half, "short final bucket needs a different basis");
++        gate.out.emplace_back(slack, scalar(Q - deficit));
++    }
+     for(size_t c=0;c<D;++c){
+         const unsigned y=v[c]/bucket,r=v[c]%bucket;
+         const unsigned top=std::min<unsigned>(bucket-1,P-1-y*bucket);
+         check(r<=top,"rounding remainder");gate.public_value[c]=y*bucket;
+         rounded.push_back(uint8_t(y));if(round_bits<8)rounded.push_back(uint8_t(y>>8));
+-        LinearConstraint e;e.rhs=uint16_t(top);
+-        for(unsigned bit=0;bit<round_bits;++bit){
+-            w[rem+bit][c]=(r>>bit)&1;w[slack+bit][c]=((top-r)>>bit)&1;
+-            term(e,rem+bit,c,1u<<bit);term(e,slack+bit,c,1u<<bit);
++        LinearConstraint e;
++        if (bounded_remainder) {
++            // At the final public bucket the highest bit has weight half-deficit.
++            const bool final_bucket = top != bucket - 1;
++            const unsigned high = r >= half;
++            const unsigned weight = final_bucket ? half - deficit : half;
++            const unsigned low = r - high * weight;
++            check(low < half, "bounded remainder decomposition");
++            for (unsigned bit = 0; bit + 1 < round_bits; ++bit)
++                w[rem + bit][c] = (low >> bit) & 1;
++            w[rem + round_bits - 1][c] = high;
++            w[slack][c] = final_bucket ? high : 0;
++            e.rhs = 0;
++            term(e, slack, c, 1);
++            if (final_bucket) term(e, rem + round_bits - 1, c, -1);
++        } else {
++            e.rhs = uint16_t(top);
++            for (unsigned bit = 0; bit < round_bits; ++bit) {
++                w[rem + bit][c] = (r >> bit) & 1;
++                w[slack + bit][c] = ((top - r) >> bit) & 1;
++                term(e, rem + bit, c, 1u << bit);
++                term(e, slack + bit, c, 1u << bit);
++            }
+         }
+         pp.extra.push_back(std::move(e));
+     }

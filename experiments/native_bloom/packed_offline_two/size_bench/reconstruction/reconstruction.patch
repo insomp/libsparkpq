@@ -1,0 +1,107 @@
+--- a/lrs.cpp
++++ b/lrs.cpp
+@@ -1072,8 +1072,8 @@
+     }
+ }
+ 
+-bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const std::vector<uint8_t>& msg,
+-            const Signature& sig) {
++static bool verify_core(const PublicParams& pp, const Ring& ring, const Seed& digest, const std::vector<uint8_t>& msg,
++                        const Signature& sig, Poly* computed_tv) {
+     const Params& P = pp.prm;
+     const std::size_t k = P.k, m1 = P.m1, m2 = P.m2, N = P.N();
+     if (ring.nd != P.n * D || ring.size() != N || sig.tag.size() != P.nB * D) return false;
+@@ -1095,7 +1095,7 @@
+     const PolyVec tw = br.polys(k), tg = br.polys(NG);
+     C.h.assign(NG, Poly{});
+     for (auto& p : C.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) { p[t] = uint32_t(br.bits(32)); if (p[t] >= Q) br.ok = false; }
+-    const PolyVec tv = br.polys(2);
++    PolyVec tv = br.polys(2);
+     Seed cseed;
+     for (auto& v : cseed) v = uint8_t(br.bits(8));
+     const auto z1=read_z1(br,P);
+@@ -1149,7 +1149,11 @@
+     for (std::size_t j = 0; j < k; j++) zm[rw.w(j)] = open(rw.w(j), tw[j]);
+     for (std::size_t j = 0; j < NG; j++) zm[rw.g(j)] = open(rw.g(j), tg[j]);
+     const Poly f = open(rw.t(), tv[0]);
+-    if (poly_sub(C.F(Z1, zm, c), f) != tv[1]) return false;
++    const Poly derived = poly_sub(C.F(Z1, zm, c), f);
++    if (computed_tv) {
++        if (tv[1] != Poly{}) return false;
++        tv[1] = derived;
++    } else if (derived != tv[1]) return false;
+ 
+     PolyVec w;
+     if(pp.hinted_lab){
+@@ -1164,7 +1168,17 @@
+     tr.absorb(16, tv);
+     Seed check;
+     tr.challenge(5).squeeze(check);
+-    return check == cseed;
++    if (check != cseed) return false;
++    if (computed_tv) *computed_tv = derived;
++    return true;
++}
++bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest,
++            const std::vector<uint8_t>& msg, const Signature& sig) {
++    return verify_core(pp, ring, digest, msg, sig, nullptr);
++}
++bool verify_derived_tv_lab(const PublicParams& pp, const Ring& ring, const Seed& digest,
++                           const std::vector<uint8_t>& msg, const Signature& sig, Poly& computed) {
++    return pp.hinted_lab && verify_core(pp, ring, digest, msg, sig, &computed);
+ }
+ std::vector<uint8_t> pack_response_lab(const Params& p,const std::vector<uint8_t>& proof){
+     auto a=parse_response(p,proof);BitWriter bw;
+@@ -1196,11 +1210,16 @@
+         auto q=weight_params(p,i);auto a=ans_get(br,q,1,(j-i)*D);v.insert(v.end(),a.begin(),a.end());i=j;
+     }return v;
+ }
+-size_t hinted_prefix(BitReader& br,const Params& p){
++size_t before_second_tv(BitReader& br,const Params& p){
+     for(size_t i=0;i<p.ncm*D;++i)codec_check(br.bits(32-HINT_DROP)<=ta_hi(Q-1));
+     (void)br.polys(1+NY+p.gate_states_lab);(void)br.rice_vec(RP,exact_rice(p,3));(void)br.polys(p.k);(void)br.polys(NG);
+     for(size_t i=0;i<NG*(D-2);++i)codec_check(br.bits(32)<Q);
+-    (void)br.polys(2);for(unsigned i=0;i<32;++i)(void)br.bits(8);
++    (void)br.polys(1);
++    codec_check(br.ok);return br.pos;
++}
++size_t hinted_prefix(BitReader& br,const Params& p){
++    before_second_tv(br,p);
++    (void)br.polys(1);for(unsigned i=0;i<32;++i)(void)br.bits(8);
+     codec_check(br.ok);return br.pos;
+ }
+ HintedParts hinted_parse(const Params& p,const std::vector<uint8_t>& proof){
+@@ -1211,6 +1230,33 @@
+     for(auto h:a.hints)codec_check(h>=-16&&h<=16);
+     return a;
+ }
++}
++// Both supported outer codecs start with a 32-bit marker and the same hinted
++// prefix. Their response/hint payload is opaque. Canonical decoding is the
++// responsibility of the selected outer codec.
++std::vector<uint8_t> tv_wire_lab(const Params& p, const std::vector<uint8_t>& input,
++                                 uint32_t old_marker, uint32_t new_marker, const Poly* add) {
++    constexpr size_t polynomial_bytes=D*4, max_bytes=131072;
++    codec_check(input.size()>=4 && input.size()<=max_bytes-(add?polynomial_bytes:0));
++    BitReader br{input};
++    codec_check(br.bits(32)==old_marker);
++    const auto field_start=before_second_tv(br,p);
++    const auto total_bits=input.size()*8;
++    codec_check(field_start+32*8+(add?0:polynomial_bytes*8)<=total_bits);
++    BitWriter out;
++    out.bits(new_marker,32);
++    auto copy=[&](size_t lo,size_t hi){
++        for(size_t i=lo;i<hi;++i) out.bit((input[i/8]>>(i%8))&1);
++    };
++    copy(32,field_start);
++    if(add){
++        for(auto x:*add){codec_check(x<Q);out.bits(x,32);}
++        copy(field_start,total_bits);
++    }else{
++        (void)br.polys(1);codec_check(br.ok);
++        copy(br.pos,total_bits);
++    }
++    return out.out;
+ }
+ std::vector<uint8_t> pack_hinted_lab(const Params& p,const std::vector<uint8_t>& proof){
+     auto a=hinted_parse(p,proof);BitWriter bw;bw.bits(0x31484e41,32);prefix_copy(bw,proof,a.prefix);

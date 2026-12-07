@@ -1,0 +1,64 @@
+--- packed_two.cpp
++++ packed_two.cpp
+@@ -11,6 +11,10 @@
+ 
+ namespace fs=std::filesystem;
+ namespace {
++#ifndef SPARKPQ_COMPACT_ROUNDING
++#define SPARKPQ_COMPACT_ROUNDING 1
++#endif
++constexpr bool compact_rounding = SPARKPQ_COMPACT_ROUNDING != 0;
+ constexpr size_t members=64, rank=8, round_bits=8, words=4*D;
+ 
+ constexpr Amount input_value=12345678, fee=1000;
+@@ -81,7 +85,9 @@
+ // The new spend domain binds the exact recipient envelope, chain, setup, ring,
+ // fixed public fee and the complete rounded tag. All lengths here are fixed.
+ Bytes message(const PublicSetup& s,const Bytes& env,const Bytes& tag) {
+-    const std::string domain="SparkPQ/experiment/packed-rank8-offline-spend/v1";
++    const std::string domain = compact_rounding
++        ? "SparkPQ/experiment/packed-rank8-offline-spend/bounded-rounding-v1"
++        : "SparkPQ/experiment/packed-rank8-offline-spend/v1";
+     Bytes m(domain.begin(),domain.end());
+     append(m,s.chain);append(m,s.suite);append(m,s.checkpoint);append(m,s.digest);u64(m,fee);append(m,env);append(m,tag);
+     return m;
+@@ -96,7 +102,7 @@
+     return x;
+ }
+ Fixture make_fixture(const WalletOpeningLab& opening,Amount amount,unsigned level) {
+-    return fixture(profile,0,level,amount,fee,round_bits,rank,false,&opening);
++    return fixture(profile,0,level,amount,fee,round_bits,rank,false,&opening,compact_rounding);
+ }
+ fs::path proof_name(const fs::path& d,size_t world,size_t slot) {
+     return d/("world"+std::to_string(world)+"-slot"+std::to_string(slot)+".proof");
+@@ -126,7 +132,7 @@
+         auto payload=f.rounded;append(payload,pack_hinted_lab(f.pp.prm,sig.proof));
+         save(proof_name(proofs,world,slot),payload);
+         std::cout<<"proved world="<<world<<" slot="<<slot<<" proof_plus_tag_bytes="<<payload.size()
+-                 <<" prove_pack_ms="<<ms(a,Clock::now())<<"\n";
++                 <<" witness_polys="<<f.pp.prm.m<<" first_response_polys="<<f.pp.prm.m1<<" second_response_polys="<<f.pp.prm.m2<<" prove_pack_ms="<<ms(a,Clock::now())<<"\n";
+     }
+     check(tag_of_coin[0]!=tag_of_coin[1],"distinct incoming coin tags");
+ }
+@@ -156,7 +162,20 @@
+             e.rhs=mod(int64_t(e.rhs)-dummy_commitment[i]+commitment[i]);
+             unsigned bucket_start=unsigned(tag[i])<<round_bits;
+             pub.branch_gates_lab[0].public_value[i]=bucket_start;
+-            pub.extra[D+2+i].rhs=uint16_t(std::min<unsigned>(255,P-1-bucket_start));
++            auto& constraint=pub.extra[D+2+i];
++            const unsigned remaining=P-1-bucket_start;
++            if (compact_rounding) {
++                // The final (short) bucket subtracts 99 times the high bit.
++                // Reconstruct the public constraint from this slot's tag.
++                const size_t correction=pub.prm.m-rank-1;
++                const size_t high=correction-1;
++                constraint.rhs=0;
++                constraint.terms={{correction*D+i,1}};
++                if (remaining < (1u << round_bits)-1)
++                    constraint.terms.emplace_back(high*D+i,P-1);
++            } else {
++                constraint.rhs=uint16_t(std::min<unsigned>((1u<<round_bits)-1,remaining));
++            }
+         }
+         Bytes wire(payload.begin()+tag_size,payload.end());
+         auto proof=unpack_hinted_lab(pub.prm,wire);

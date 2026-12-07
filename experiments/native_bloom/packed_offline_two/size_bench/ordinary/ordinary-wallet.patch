@@ -1,0 +1,36 @@
+--- before/packed_bench_with_wallet.inc
++++ after/packed_bench_with_wallet.inc
+@@ -77,10 +77,10 @@
+     PolyVec ownership_matrix, input_secret, input_blind, output_blind, H;
+     Poly G{};
+ };
+-Fixture fixture(const Profile& f,unsigned profile,unsigned k,Amount input,Amount fee,unsigned round_bits,unsigned rank,bool flip_unused=false,const WalletOpeningLab* wallet=nullptr, bool bounded_remainder=false){
++Fixture fixture(const Profile& f,unsigned profile,unsigned k,Amount input,Amount fee,unsigned round_bits,unsigned rank,bool flip_unused=false,const WalletOpeningLab* wallet=nullptr, bool bounded_remainder=false, bool ordinary_only=false){
+     check(input>fee&&input<=MAX,"amount");
+     const auto output=input-fee;
+-    const size_t rounding_polys=round_bits+(bounded_remainder?1:round_bits);
++    const size_t rounding_polys=round_bits+(ordinary_only?0:bounded_remainder?1:round_bits);
+     const size_t kp=f.r+f.mask,ib=f.shared?f.r:kp,ob=kp+(f.shared?0:f.blind),u=ob+f.blind,rc=u+1,bc=u+2,base=u+3,hbase=base+rounding_polys,m=hbase+rank;
+     check(!f.shared||f.mask>=f.blind,"shared subset");
+     auto p=make_params(1,k,true);p.n=3+packed_rows(rank);p.nB=0;p.m=m;p.m1=m+k+1;
+@@ -184,7 +184,7 @@
+     for(unsigned bit=0;bit<round_bits;++bit)gate.out.emplace_back(rem+bit,scalar(1u<<bit));
+     const unsigned half = bucket / 2;
+     const unsigned deficit = (bucket - P % bucket) % bucket;
+-    if (bounded_remainder) {
++    if (bounded_remainder && !ordinary_only) {
+         check(deficit < half, "short final bucket needs a different basis");
+         gate.out.emplace_back(slack, scalar(Q - deficit));
+     }
+@@ -193,6 +193,11 @@
+         const unsigned top=std::min<unsigned>(bucket-1,P-1-y*bucket);
+         check(r<=top,"rounding remainder");gate.public_value[c]=y*bucket;
+         rounded.push_back(uint8_t(y));if(round_bits<8)rounded.push_back(uint8_t(y>>8));
++        if (ordinary_only) {
++            check(top==bucket-1, "incomplete rounding bucket in ordinary profile");
++            for (unsigned bit=0;bit<round_bits;++bit) w[rem+bit][c]=(r>>bit)&1;
++            continue;
++        }
+         LinearConstraint e;
+         if (bounded_remainder) {
+             // At the final public bucket the highest bit has weight half-deficit.

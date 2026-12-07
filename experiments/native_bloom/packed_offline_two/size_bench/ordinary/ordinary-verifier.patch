@@ -1,0 +1,96 @@
+--- before/packed_two.cpp
++++ after/packed_two.cpp
+@@ -86,7 +86,7 @@
+ // fixed public fee and the complete rounded tag. All lengths here are fixed.
+ Bytes message(const PublicSetup& s,const Bytes& env,const Bytes& tag) {
+     const std::string domain = compact_rounding
+-        ? "SparkPQ/experiment/packed-rank8-offline-spend/bounded-rounding-v1"
++        ? "SparkPQ/experiment/packed-rank8-offline-spend/public-bucket-rounding-v1"
+         : "SparkPQ/experiment/packed-rank8-offline-spend/v1";
+     Bytes m(domain.begin(),domain.end());
+     append(m,s.chain);append(m,s.suite);append(m,s.checkpoint);append(m,s.digest);u64(m,fee);append(m,env);append(m,tag);
+@@ -101,8 +101,11 @@
+     }
+     return x;
+ }
+-Fixture make_fixture(const WalletOpeningLab& opening,Amount amount,unsigned level) {
+-    return fixture(profile,0,level,amount,fee,round_bits,rank,false,&opening,compact_rounding);
++bool ordinary_buckets(const Bytes& tag) {
++    return std::find(tag.begin(),tag.end(),uint8_t(255)) == tag.end();
++}
++Fixture make_fixture(const WalletOpeningLab& opening, Amount amount, unsigned level, bool ordinary=false) {
++    return fixture(profile,0,level,amount,fee,round_bits,rank,false,&opening,true,ordinary);
+ }
+ fs::path proof_name(const fs::path& d,size_t world,size_t slot) {
+     return d/("world"+std::to_string(world)+"-slot"+std::to_string(slot)+".proof");
+@@ -118,6 +121,7 @@
+         auto w=s.matrix;
+         w.input_secret=binary(owner,0,56);w.input_blind=binary(owner,56,24);w.output_blind=binary(ob,0,24);
+         auto f=make_fixture(w,input_value,s.level);
++        if(ordinary_buckets(f.rounded)) f=make_fixture(w,input_value,s.level,true);
+         check(std::equal(f.column.begin(),f.column.end(),s.ring.coeffs.begin()+s.funded_slots[pos[coin]]*words),"offline mint against packed column");
+         const auto target=fields(s.envelopes[slot],2,1)[0];
+         auto v=bits(input_value-fee-1);
+@@ -140,28 +144,32 @@
+ // equations and setup are reused. Reconstruct every varying right-hand side
+ // from the published output commitment, fee and the published 64-byte tag.
+ struct VerifyTemplate {
+-    PublicParams pp;
++    PublicParams full,ordinary;
+     Poly dummy_commitment;
+     explicit VerifyTemplate(const PublicSetup& s) {
+         auto w=s.matrix;
+         w.input_secret.resize(56);w.input_blind.resize(24);w.output_blind.resize(24);
+         constexpr Amount dummy_input=fee+2;
+         auto dummy=make_fixture(w,dummy_input,s.level);
+-        pp=std::move(dummy.pp);
++        full=std::move(dummy.pp);
++        ordinary=make_fixture(w,dummy_input,s.level,true).pp;
+         dummy_commitment=poly_mul(w.G,bits(dummy_input-fee-1));
+         for(auto& c:dummy_commitment)c%=P;
+-        check(pp.extra.size()==2*D+2 && pp.branch_gates_lab.size()==1,"public template shape");
++        check(full.extra.size()==2*D+2 && full.branch_gates_lab.size()==1 &&
++              ordinary.extra.size()==D+2 && ordinary.branch_gates_lab.size()==1,"public template shape");
+     }
+     bool verify_payload(const PublicSetup& s,const Bytes& env,const Bytes& payload) const {
+         if(payload.size()<=tag_size||env.size()!=envelope_size)return false;
+         Bytes tag(payload.begin(),payload.begin()+tag_size);
+-        auto pub=pp;
++        const bool short_profile=ordinary_buckets(tag);
++        auto pub=short_profile ? ordinary : full;
+         const auto commitment=fields(env,2,1)[0];
+         for(size_t i=0;i<D;++i) {
+             auto& e=pub.extra[i];
+             e.rhs=mod(int64_t(e.rhs)-dummy_commitment[i]+commitment[i]);
+             unsigned bucket_start=unsigned(tag[i])<<round_bits;
+             pub.branch_gates_lab[0].public_value[i]=bucket_start;
++            if(short_profile) continue;
+             auto& constraint=pub.extra[D+2+i];
+             const unsigned remaining=P-1-bucket_start;
+             if (compact_rounding) {
+@@ -178,7 +186,9 @@
+             }
+         }
+         Bytes wire(payload.begin()+tag_size,payload.end());
+-        auto proof=unpack_hinted_lab(pub.prm,wire);
++        Bytes proof;
++        try { proof=unpack_hinted_lab(pub.prm,wire); }
++        catch(const std::invalid_argument&) { return false; }
+         if(pack_hinted_lab(pub.prm,proof)!=wire)return false;
+         return verify(pub,s.ring,s.digest,message(s,env,tag),Signature{{},proof});
+     }
+@@ -204,6 +214,14 @@
+     check(!verifier.verify_payload(s,altered,frames[0][0]),"changed commitment accepted");
+     auto bad_tag=frames[0][0];bad_tag[0]^=1;
+     check(!verifier.verify_payload(s,s.envelopes[0],bad_tag),"changed tag accepted");
++    for(size_t slot=0;slot<2;++slot) {
++        auto changed=frames[0][slot];
++        if(ordinary_buckets(tags[0][slot])) changed[0]=255;
++        else {
++            for(size_t i=0;i<tag_size;++i) if(changed[i]==255) changed[i]=254;
++        }
++        check(!verifier.verify_payload(s,s.envelopes[slot],changed),"cross-profile tag accepted");
++    }
+     for(size_t world=0;world<2;++world) {
+         std::set<Bytes> spent;
+         for(const auto& tag:tags[world])check(spent.insert(tag).second,"sequential spend rejected");
