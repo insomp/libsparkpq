@@ -72,3 +72,7 @@ set_tests_properties(sparkpq_bloom_size_sweep_smoke PROPERTIES TIMEOUT 600)
 
 add_executable(sparkpq_bloom_weighted_sweep weighted_sweep.cpp)
 target_link_libraries(sparkpq_bloom_weighted_sweep PRIVATE sparkpq_bloom_experiment)
+
+# Synthetic key fixtures for security diagnostics, not a wallet API.
+add_executable(sparkpq_bloom_security_fixture security_fixture.cpp)
+target_link_libraries(sparkpq_bloom_security_fixture PRIVATE sparkpq_bloom_experiment)
