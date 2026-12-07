@@ -1,0 +1,49 @@
+name: BLOOM-U disk-backed expanded module ring
+on:
+  push:
+    branches: [research/bloom-unified]
+    paths:
+      - 'experiments/native_bloom/mapped_module_bench.cpp'
+      - '.github/workflows/mapped-module.yml'
+  workflow_dispatch:
+jobs:
+  mapped:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone https://github.com/reubenyap/bloom-lrs.git "$RUNNER_TEMP/bloom-lrs"
+      - run: sudo apt-get update && sudo apt-get install -y libboost-dev time
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$RUNNER_TEMP/bloom-lrs"
+      - run: cmake --build build --target sparkpq_bloom_mapped_module sparkpq_native_bloom_tests --parallel 2
+      - name: Equivalence and bounded disk-cache benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          lscpu > results/cpu.txt
+          df -h "$RUNNER_TEMP" > results/disk.txt
+          free -h > results/memory.txt
+          build/experiments/native_bloom/sparkpq_native_bloom_tests | tee results/regression.log
+          bin=build/experiments/native_bloom/sparkpq_bloom_mapped_module
+          for rank in 1 8 12 16; do
+            "$bin" 0 1 "$rank" "$RUNNER_TEMP" | tee "results/smoke-$rank.csv"
+            "$bin" 1 4 "$rank" "$RUNNER_TEMP" | tee "results/equivalence512-$rank.csv"
+          done
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')
+          if (( available >= 5*1024*1024 )); then
+            /usr/bin/time -v -o results/rss21.txt timeout 600 "$bin" 5 4 8 "$RUNNER_TEMP" | tee results/rank8-21.csv
+          else
+            echo "2^21 skipped: disk available $available KiB" | tee results/blocker21.txt
+          fi
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')
+          if (( available >= 24*1024*1024 )); then
+            /usr/bin/time -v -o results/rss24.txt timeout 1500 "$bin" 6 4 8 "$RUNNER_TEMP" | tee results/rank8-24.csv
+          else
+            echo "Exact 2^24 skipped: disk available $available KiB; 22 GiB file plus reserve" | tee results/blocker24.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bloom-u-mapped-module-results
+          path: results/

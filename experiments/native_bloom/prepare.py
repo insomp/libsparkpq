@@ -848,3 +848,74 @@ std::vector<uint16_t> fold_step_ring_lab(std::span<const uint16_t> phi,const Rin
 }
 std::vector<uint16_t> fold_step(std::span<const uint16_t> phi,""")
 ])
+
+# Read-only external expanded columns (lifetime owned by the benchmark).
+# Same digest and proof, no alternate transcript or persistent cache trust.
+edit("include/bloom/arith.h",[
+    ("    ExpandLab expand_lab=nullptr;","    ExpandLab expand_lab=nullptr;\n    std::span<const uint16_t> mapped_lab{};"),
+    ("        const auto stride=expand_lab?stored_nd_lab:nd;\n        return stride",
+     """        if(!mapped_lab.empty())return nd&&!expand_lab&&coeffs.empty()&&mapped_lab.size()%nd==0?mapped_lab.size()/nd:0;
+        const auto stride=expand_lab?stored_nd_lab:nd;
+        return stride""")
+])
+edit("src/arith.cpp",[
+    ("    const auto stride=expand_lab?stored_nd_lab:nd;",
+     """    if(!mapped_lab.empty()){
+        std::copy_n(mapped_lab.data()+index*nd,nd,out.begin());return;
+    }
+    const auto stride=expand_lab?stored_nd_lab:nd;"""),
+    ("std::vector<uint16_t> fold_ring_lab(std::span<const uint16_t> phi,std::size_t rows,const Ring& ring){",
+     """// Pack challenge rows ONCE, not per ring column. Each chunk has its
+// own contiguous row layout matching the existing exact SIMD kernels.
+static std::vector<int16_t> pack_wide_phi(std::span<const uint16_t> phi,std::size_t rows,std::size_t len){
+    auto ph=centre(phi);std::vector<int16_t> packed(phi.size());
+    for(std::size_t j=0;j<len;j+=256){
+        const auto w=std::min<std::size_t>(256,len-j);
+        for(std::size_t i=0;i<rows;++i)std::copy_n(ph.data()+i*len+j,w,packed.data()+j*rows+i*w);
+    }
+    return packed;
+}
+static void packed_wide_dots(const int16_t* ph,std::size_t rows,std::size_t len,
+                            const uint16_t* col,uint16_t* out,std::size_t stride){
+    std::array<uint32_t,8> sums{};
+    for(std::size_t j=0;j<len;j+=256){
+        const auto w=std::min<std::size_t>(256,len-j);std::array<uint16_t,8> tmp{};
+        dots_dispatch(ph+j*rows,rows,w,col+j,tmp.data(),1);
+        for(std::size_t i=0;i<rows;++i)sums[i]+=tmp[i];
+    }
+    for(std::size_t i=0;i<rows;++i)out[i*stride]=uint16_t(sums[i]%P);
+}
+std::vector<uint16_t> fold_ring_lab(std::span<const uint16_t> phi,std::size_t rows,const Ring& ring){
+    if(!ring.mapped_lab.empty()){
+        if(!ring.size()||!rows||rows>8||phi.size()!=rows*ring.nd||ring.nd>4096)throw std::invalid_argument("mapped fold");
+        const auto ph=pack_wide_phi(phi,rows,ring.nd);const auto n=ring.size();
+        std::vector<uint16_t> out(rows*n);
+        parallel_for(n,[&](std::size_t lo,std::size_t hi){
+            for(std::size_t c=lo;c<hi;++c)packed_wide_dots(ph.data(),rows,ring.nd,ring.mapped_lab.data()+c*ring.nd,out.data()+c,n);
+        });return out;
+    }"""),
+    ("std::vector<uint16_t> fold_step_ring_lab(std::span<const uint16_t> phi,const Ring& ring){",
+     """std::vector<uint16_t> fold_step_ring_lab(std::span<const uint16_t> phi,const Ring& ring){
+    if(!ring.mapped_lab.empty()){
+        constexpr std::size_t L=8,DT=8;
+        if(!ring.size()||ring.size()%DT||phi.size()!=L*ring.nd||ring.nd>4096)throw std::invalid_argument("mapped fold step");
+        const auto started=std::chrono::steady_clock::now();
+        const auto ph=pack_wide_phi(phi,L,ring.nd);const auto M=ring.size()/DT;
+        std::vector<uint16_t> out(M*L*DT);
+        parallel_for(M,[&](std::size_t lo,std::size_t hi){
+            // Scan contiguous ranges of the disk-backed input rather than
+            // alternating eight distant pages for every column.
+            for(std::size_t a=0;a<DT;++a)for(std::size_t r=lo;r<hi;++r)
+                packed_wide_dots(ph.data(),L,ring.nd,ring.mapped_lab.data()+(a*M+r)*ring.nd,out.data()+r*L*DT+a,DT);
+        });
+        fold_elapsed_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count());
+        return out;
+    }""")
+])
+edit("src/lrs.cpp",[
+    ("    if(ring.expand_lab)Shake128(prefix,ring).squeeze(d);else Shake128(prefix,ring.coeffs).squeeze(d);",
+     """    if(!ring.mapped_lab.empty()){
+        if(!ring.size())throw std::invalid_argument("mapped ring shape");
+        Shake128(prefix,ring.mapped_lab).squeeze(d);
+    }else if(ring.expand_lab)Shake128(prefix,ring).squeeze(d);else Shake128(prefix,ring.coeffs).squeeze(d);""")
+])

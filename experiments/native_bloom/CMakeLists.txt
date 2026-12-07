@@ -109,3 +109,11 @@ add_executable(sparkpq_bloom_implicit_module implicit_module_bench.cpp)
 target_link_libraries(sparkpq_bloom_implicit_module PRIVATE sparkpq_bloom_experiment)
 add_test(NAME sparkpq_bloom_implicit_module_smoke COMMAND sparkpq_bloom_implicit_module 0 1 1)
 set_tests_properties(sparkpq_bloom_implicit_module_smoke PROPERTIES TIMEOUT 600)
+
+# Linux-only ephemeral mmap experiment, no production storage API.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+add_executable(sparkpq_bloom_mapped_module mapped_module_bench.cpp)
+target_link_libraries(sparkpq_bloom_mapped_module PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_mapped_module_smoke COMMAND sparkpq_bloom_mapped_module 0 1 8)
+set_tests_properties(sparkpq_bloom_mapped_module_smoke PROPERTIES TIMEOUT 600)
+endif()
