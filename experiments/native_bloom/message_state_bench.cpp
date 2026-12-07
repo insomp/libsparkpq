@@ -70,6 +70,22 @@ Fixture fixture(const Profile& f,unsigned profile,unsigned k,Amount input,Amount
     }
     if(message_states&&stages){p.gate_states_lab=stages-1;p.m2+=p.gate_states_lab;p.s2=1.2*140*std::sqrt(double(p.m2*D));}
     auto pp=setup(p,seed(100+profile));pp.experimental=true;
+    // setup() streams A row-major, so changing m changes the second
+    // ownership row even with identical seed. Reuse the binary fixture's
+    // ownership block for the compact variant. Proof commitment matrices
+    // remain independently dimensioned by the actual proof parameters.
+    if(message_states&&stages){
+        auto canonical=p;
+        canonical.m=base+stages+16*(stages-1)+2*round_bits;
+        canonical.m1=canonical.m+k+1;
+        canonical.gate_states_lab=0;
+        canonical.m2-=p.gate_states_lab;
+        canonical.s2=1.2*140*std::sqrt(double(canonical.m2*D));
+        canonical.response_weights_lab.clear();
+        const auto ref=setup(canonical,seed(100+profile));
+        for(size_t row=0;row<2;++row)
+            std::copy_n(ref.A.begin()+row*canonical.m,kp,pp.A.begin()+row*m);
+    }
     PolyVec w(m);
     sample(w,0,f.r,f.alphabet,seed(1000+profile),f.group);
     if(f.group&&f.shared){
@@ -220,7 +236,19 @@ int main(int argc,char** argv){try{
         const unsigned rb=8;
         auto x=fixture(f,0,k,1000,10,stages,rb,message_states);
         auto oracle=fixture(f,0,0,1000,10,stages,rb,false);
-        check(x.rounded==oracle.rounded&&x.column==oracle.column,"same circuit and coin as binary representation");
+        check(x.rounded==oracle.rounded,"same circuit output as binary representation");
+        for(size_t row=0;row<2;++row)for(size_t j=0;j<f.r+f.mask;++j)
+            check(x.pp.A[row*x.pp.prm.m+j]==oracle.pp.A[row*oracle.pp.prm.m+j],"same ownership matrices");
+        check(x.column==oracle.column,"same coin as binary representation");
+        check(x.message==oracle.message,"same public spend message");
+        if(k==0&&message_states){
+            for(size_t j=0;j<x.states.size();++j){
+                Poly reconstructed{};
+                for(unsigned bit=0;bit<16;++bit)for(size_t c=0;c<D;++c)
+                    reconstructed[c]+=oracle.w[107+stages+16*j+bit][c]<<bit;
+                check(reconstructed==x.states[j],"same intermediate state as binary representation");
+            }
+        }
         const uint16_t prefix=uint16_t((x.column[0]+1)%P);
         for(size_t i=0;i<n;++i)ring.coeffs[i*nd]=prefix;
         std::copy(x.column.begin(),x.column.end(),ring.coeffs.begin()+idx*nd);
