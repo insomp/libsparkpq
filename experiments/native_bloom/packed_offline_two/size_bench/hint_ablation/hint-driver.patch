@@ -1,0 +1,35 @@
+--- a/packed_two.cpp
++++ b/packed_two.cpp
+@@ -9,6 +9,7 @@
+ #include <sys/random.h>
+ #include <cerrno>
+ 
++namespace bloom { extern unsigned hint_drop_ablation; }
+ namespace fs=std::filesystem;
+ namespace {
+ #ifndef SPARKPQ_COMPACT_ROUNDING
+@@ -89,6 +90,8 @@
+         ? "SparkPQ/experiment/packed-rank8-offline-spend/bounded-rounding-v1"
+         : "SparkPQ/experiment/packed-rank8-offline-spend/v1";
+     Bytes m(domain.begin(),domain.end());
++    const std::string profile_domain="/hint-drop-ablation-v1/"+std::to_string(bloom::hint_drop_ablation)+"/gamma-10348";
++    m.insert(m.end(),profile_domain.begin(),profile_domain.end());
+     append(m,s.chain);append(m,s.suite);append(m,s.checkpoint);append(m,s.digest);u64(m,fee);append(m,env);append(m,tag);
+     return m;
+ }
+@@ -218,10 +221,13 @@
+ }
+ }
+ int main(int argc,char** argv)try{
+-    check(argc>=4 && argc<=6,"usage: packed_two prove|verify PUBLIC_OR_PRIVATE_FIXTURE PROOF_DIRECTORY [K] [THREADS]");
++    check(argc==7,"usage: packed_two prove|verify PUBLIC_OR_PRIVATE_FIXTURE PROOF_DIRECTORY K THREADS DROP");
+     auto read_arg=[](const char* v){ std::string x(v);size_t used=0;
+         auto n=std::stoul(x,&used);check(used==x.size()&&n<=64,"invalid size or threads");return unsigned(n); };
+-    const unsigned k=argc>=5?read_arg(argv[4]):0, threads=argc==6?read_arg(argv[5]):1;
++    const unsigned k=read_arg(argv[4]), threads=read_arg(argv[5]);
++    const unsigned drop=read_arg(argv[6]);
++    check(drop==6||drop==8||drop==10,"hint drop");
++    bloom::hint_drop_ablation=drop;
+     check(k<=6&&threads>=1,"level must be 0..6 and threads must be 1..64");
+     set_fold_backend("auto");set_fold_threads(threads);
+     PublicSetup setup(argv[2],k,threads);

@@ -1,0 +1,103 @@
+--- a/lrs.cpp
++++ b/lrs.cpp
+@@ -3,7 +3,7 @@
+ #include "bloom/lrs.h"
+ 
+ #include <algorithm>
+-#include <ostream>
++#include <iostream>
+ #include <boost/multiprecision/cpp_int.hpp>
+ #include <cmath>
+ #include <cstring>
+@@ -14,6 +14,8 @@
+ #include "bloom/shake.h"
+ 
+ namespace bloom {
++// A single profile is selected by the lab driver at startup.
++unsigned hint_drop_ablation = 6;
+ namespace {
+ 
+ constexpr std::size_t DT = 8;            // d~, selector length for levels 1..k
+@@ -361,12 +363,12 @@
+ 
+ 
+ // LNP22 Appendix A inspired lab construction. New parameters, not an audited scheme.
+-constexpr unsigned HINT_DROP=6;
+-constexpr uint32_t HINT_STEP=1u<<HINT_DROP, HINT_GAMMA=10348, HINT_M=(Q-1)/HINT_GAMMA;
++uint32_t hint_step() { return 1u << hint_drop_ablation; }
++constexpr uint32_t HINT_GAMMA=10348, HINT_M=(Q-1)/HINT_GAMMA;
+ static_assert((Q-1)%HINT_GAMMA==0 && HINT_GAMMA%2==0);
+-uint32_t ta_hi(uint32_t x){return uint32_t((uint64_t(x)+HINT_STEP/2)/HINT_STEP);}
++uint32_t ta_hi(uint32_t x){return uint32_t((uint64_t(x)+hint_step()/2)/hint_step());}
+ uint32_t w_hi(uint32_t x){return uint32_t(((uint64_t(x)+HINT_GAMMA/2)/HINT_GAMMA)%HINT_M);}
+-uint32_t ta_expand(uint32_t x){return uint32_t(uint64_t(x)*HINT_STEP%Q);}
++uint32_t ta_expand(uint32_t x){return uint32_t(uint64_t(x)*hint_step()%Q);}
+ uint32_t w_expand(uint32_t x){return x*HINT_GAMMA;}
+ PolyVec ta_round(PolyVec x){for(auto& p:x)for(auto& c:p)c=ta_hi(c);return x;}
+ PolyVec w_round(PolyVec x){for(auto& p:x)for(auto& c:p)c=w_hi(c);return x;}
+@@ -381,7 +383,7 @@
+     // The existing challenge construction ensures operator norm <= 140.
+     const uint64_t nd=p.ncm*D, md=p.m2*D;
+     const uint64_t base=ceil_sqrt((72ULL*140*140*md*md+24)/25);
+-    return base+ceil_sqrt(nd)*(140ULL*(HINT_STEP/2)+HINT_GAMMA/2+1);
++    return base+ceil_sqrt(nd)*(140ULL*(hint_step()/2)+HINT_GAMMA/2+1);
+ }
+ PolyVec hint_residual(const PublicParams& pp,const PolyVec& z1,const PolyVec& z2,
+                       const Poly& c,const PolyVec& tAhi){
+@@ -1055,7 +1057,7 @@
+             if(!hint_reconstruct(P,r,hints,z2,recovered)||recovered!=w)continue;
+         }
+         BitWriter bw;
+-        if(pp.hinted_lab){for(auto& p:tA)for(auto x:p)bw.bits(x,32-HINT_DROP);}
++        if(pp.hinted_lab){for(auto& p:tA)for(auto x:p)bw.bits(x,32-hint_drop_ablation);}
+         else bw.polys(tA);
+         bw.polys(tb_ty);
+         bw.rice_vec(z3, exact_rice(P,3));
+@@ -1067,6 +1069,20 @@
+         write_z1(bw,P,z1);
+         bw.rice_vec(z2, exact_rice(P,2));
+         if(pp.hinted_lab)bw.rice_vec(hints,1);
++        if(pp.hinted_lab) {
++            auto padded=z2;padded.resize(m2*D,0);
++            auto residual=hint_residual(pp,polys_of(z1),polys_of(padded),c,tA);
++            auto squared=norm2(z2);
++            for(size_t i=0;i<P.ncm;++i)for(size_t j=0;j<D;++j){
++                const auto v=centered(sub_q(residual[i][j],w_expand(w[i][j])));
++                squared+=Exact(v)*v;
++            }
++            BitWriter h;h.rice_vec(hints,1);
++            std::cerr<<"drop="<<hint_drop_ablation<<" gamma="<<HINT_GAMMA
++                     <<" bound="<<hinted_bound(P)<<" actual_norm2="<<squared
++                     <<" raw_B="<<bw.out.size()<<" tA_B="<<(32-hint_drop_ablation)*P.ncm*D/8
++                     <<" hint_bits="<<h.nbits<<"\n";
++        }
+         sig.proof = std::move(bw.out);
+         return sig;
+     }
+@@ -1087,7 +1103,7 @@
+     PolyVec tA;
+     if(pp.hinted_lab){
+         tA.resize(P.ncm);
+-        for(auto& p:tA)for(auto& x:p){x=uint32_t(br.bits(32-HINT_DROP));if(x>ta_hi(Q-1))return false;}
++        for(auto& p:tA)for(auto& x:p){x=uint32_t(br.bits(32-hint_drop_ablation));if(x>ta_hi(Q-1))return false;}
+     }else tA=br.polys(P.ncm);
+     if(P.gate_states_lab>64|| (P.gate_states_lab&&!pp.experimental))return false;
+     const PolyVec tb_ty=br.polys(1+NY+P.gate_states_lab);
+@@ -1197,7 +1213,7 @@
+     }return v;
+ }
+ size_t hinted_prefix(BitReader& br,const Params& p){
+-    for(size_t i=0;i<p.ncm*D;++i)codec_check(br.bits(32-HINT_DROP)<=ta_hi(Q-1));
++    for(size_t i=0;i<p.ncm*D;++i)codec_check(br.bits(32-hint_drop_ablation)<=ta_hi(Q-1));
+     (void)br.polys(1+NY+p.gate_states_lab);(void)br.rice_vec(RP,exact_rice(p,3));(void)br.polys(p.k);(void)br.polys(NG);
+     for(size_t i=0;i<NG*(D-2);++i)codec_check(br.bits(32)<Q);
+     (void)br.polys(2);for(unsigned i=0;i<32;++i)(void)br.bits(8);
+@@ -1228,7 +1244,7 @@
+ void export_hinted_response_lab(const Params& p,const std::vector<uint8_t>& proof,std::ostream& out){
+     codec_check(!proof.empty()&&proof.size()<=131072&&p.m2>p.ncm);
+     BitReader br{proof};
+-    for(size_t i=0;i<p.ncm*D;++i)codec_check(br.bits(32-HINT_DROP)<=ta_hi(Q-1));
++    for(size_t i=0;i<p.ncm*D;++i)codec_check(br.bits(32-hint_drop_ablation)<=ta_hi(Q-1));
+     (void)br.polys(1+NY+p.gate_states_lab);(void)br.rice_vec(RP,exact_rice(p,3));
+     (void)br.polys(p.k);(void)br.polys(NG);
+     for(size_t i=0;i<NG*(D-2);++i)codec_check(br.bits(32)<Q);

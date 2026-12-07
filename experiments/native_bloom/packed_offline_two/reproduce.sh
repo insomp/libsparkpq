@@ -2,8 +2,8 @@
 # Build both pinned cryptographic libraries, then move only public evidence into the replay.
 set -euo pipefail
 umask 077
-if (( $# < 1 || $# > 3 )) || [[ ${3:---size-bench} != --size-bench ]]; then
-    echo "Usage: $0 NEW_PUBLIC_RESULTS_DIRECTORY [RECURSION_LEVEL_0_TO_6] [--size-bench]" >&2
+if (( $# < 1 || $# > 3 )) || [[ ${3:---size-bench} != --size-bench && ${3:-} != --hint-ablation ]]; then
+    echo "Usage: $0 NEW_PUBLIC_RESULTS_DIRECTORY [RECURSION_LEVEL_0_TO_6] [--size-bench|--hint-ablation]" >&2
     exit 2
 fi
 level=${2:-0}
@@ -84,6 +84,10 @@ native_lib="$work/native-build/experiments/native_bloom"
 packed_lib="$work/packed-build/experiments/native_bloom"
 packed_src="$work/packed/experiments/native_bloom"
 bash "$here/build_notes.sh" "$work/native" "$native_lib" "$work/oqs/lib/liboqs.a" "$work/regression" "$work/native_notes"
+if [[ ${3:-} == --hint-ablation ]]; then
+    bash "$here/size_bench/hint_ablation/run.sh" "$work" "$result" "$level" "$threads"
+    exit 0
+fi
 if [[ ${3:-} == --size-bench ]]; then
     bash "$here/size_bench/run.sh" "$work" "$result" "$level" "$threads"
     exit 0
