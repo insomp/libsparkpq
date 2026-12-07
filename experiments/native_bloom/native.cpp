@@ -118,6 +118,51 @@ ValueRelation value_relation(const Seed& seed,const PolyVec& H,const Poly& G,
     }
     return {std::move(pp),Ring{D,Coeffs(D*D,0)},std::move(witness)};
 }
+// Compact one-input/one-output relation: input range + positive output +
+// exact integer conservation imply output <= input <= MAX_AMOUNT.
+// All equations are on bits, with fixed zero boundary carries.
+ValueRelation compact_value(const Seed& seed,const PolyVec& H,const Poly& G,
+    const std::vector<Coin>& outs,Amount public_out,const std::vector<Opening>* openings){
+    require(outs.size()==1&&public_out<=MAX_AMOUNT,"compact single-output shape");
+    constexpr std::size_t slack=R+1, rc=R+2, out=R+3, bc=out+R+1, m=bc+1;
+    auto pp=setup(custom(0,1,1,m),seed);pp.experimental=true;
+    pp.A.assign(m,Poly{});pp.B.assign(m,Poly{});rehash(pp);PolyVec w(m);
+    auto term=[](LinearConstraint& e,std::size_t p,std::size_t j,int64_t a){if(mod(a))e.terms.emplace_back(p*D+j,mod(a));};
+    auto eq=[&](LinearConstraint e,int64_t rhs){e.rhs=mod(rhs);pp.extra.push_back(std::move(e));};
+    auto conv=[&](LinearConstraint& e,const Poly& a,std::size_t pos,std::size_t row){
+        for(std::size_t j=0;j<D;++j){auto k=(row+D-j)%D;term(e,pos,j,j>row?-int64_t(a[k]):int64_t(a[k]));}
+    };
+    require(canonical(outs[0].commitment),"compact output encoding");
+    for(std::size_t j=0;j<D;++j){
+        LinearConstraint e;conv(e,G,out,j);for(std::size_t h=0;h<R;++h)conv(e,H[h],out+1+h,j);
+        eq(std::move(e),outs[0].commitment[j]);
+        LinearConstraint r;term(r,0,j,1);term(r,slack,j,1);
+        if(j)term(r,rc,j,1);if(j+1<D)term(r,rc,j+1,-2);
+        eq(std::move(r),((MAX_AMOUNT-1)>>j)&1);
+        // w_out + public_out = w_in exactly. Addition carry is binary.
+        LinearConstraint b;term(b,out,j,1);term(b,0,j,-1);
+        if(j)term(b,bc,j,1);if(j+1<D)term(b,bc,j+1,-2);
+        eq(std::move(b),-int64_t((public_out>>j)&1));
+    }
+    if(openings){
+        require(openings->size()==2,"compact opening count");
+        const auto& a=(*openings)[0];const auto& b=(*openings)[1];
+        require(a.amount>0&&a.amount<=MAX_AMOUNT&&b.amount>0&&b.amount<=MAX_AMOUNT&&
+          a.amount>=b.amount&&a.amount-b.amount==public_out&&a.randomness.size()==R&&b.randomness.size()==R,"compact balance");
+        w[0]=bits(a.amount-1);w[slack]=bits(MAX_AMOUNT-a.amount);w[out]=bits(b.amount-1);
+        for(std::size_t j=0;j<R;++j){require(binary(a.randomness[j])&&binary(b.randomness[j]),"compact blinding");w[j+1]=a.randomness[j];w[out+j+1]=b.randomness[j];}
+        int64_t c=0,d=0;
+        for(std::size_t j=0;j<D;++j){
+            int64_t x=int64_t(w[0][j])+w[slack][j]+c-int64_t(((MAX_AMOUNT-1)>>j)&1);
+            int64_t y=int64_t(w[out][j])+int64_t((public_out>>j)&1)+d-w[0][j];
+            require(x>=0&&x<=2&&x%2==0&&y>=0&&y<=2&&y%2==0,"compact carry");c=x/2;d=y/2;
+            if(j+1<D){w[rc][j+1]=uint32_t(c);w[bc][j+1]=uint32_t(d);}
+        }
+        require(c==0&&d==0,"compact carry overflow");
+        auto flat=flatten(w);for(const auto& e:pp.extra){uint64_t a=0;for(const auto& [i,v]:e.terms)a=(a+uint64_t(v)*flat.s.at(i))%P;require(a==e.rhs,"compact unsatisfied");}
+    }
+    return {std::move(pp),Ring{D,Coeffs(D*D,0)},std::move(w)};
+}
 }
 
 Seed funding_id(const Seed& chain,const Seed& txid,uint32_t vout){
@@ -224,10 +269,10 @@ bool Suite::verify_member(const std::vector<Coin>& coins,const Input& in,const B
  // All ranges and conservation equations use the very same signed binary witness.
  // No refreshed commitment or separate value proof. The linear tag is deliberately
  // retained only for measuring this optimization. Never activate this suite.
-bloom::PublicParams Suite::unified_params(unsigned k,const std::vector<Coin>& outputs,Amount public_out)const{
+bloom::PublicParams Suite::unified_params(unsigned k,const std::vector<Coin>& outputs,Amount public_out,bool compact)const{
     require(outputs.size()<=1&&public_out<=MAX_AMOUNT&&(!outputs.empty()||public_out>0),"unified shape");
     for(const auto& c:outputs)require(valid_coin(c),"unified output");
-    auto v=value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,nullptr,true);
+    auto v=compact?compact_value(seed_,H_,G_,outputs,public_out,nullptr):value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,nullptr,true);
     const auto key=key_columns(), m=key+v.pp.prm.m;
     auto pp=setup(custom(k,4,2,m),seed_);pp.experimental=true;
     pp.A.assign(4*m,bloom::Poly{});pp.B.assign(2*m,bloom::Poly{});
@@ -279,35 +324,44 @@ bool Suite::verify_unified(const std::vector<Coin>& coins,const std::vector<Coin
     }catch(...){return false;}
 }
 namespace {
-Bytes packed_context(const Seed& suite,const Seed& digest,const std::vector<Coin>& outputs,Amount public_out,const Coeffs& t){
+Bytes packed_context(const Seed& suite,const Seed& digest,const std::vector<Coin>& outputs,Amount public_out,const Coeffs& t,bool compact){
     require(residues(t,2*bloom::D),"packed tag");
-    Bytes m=domain("FiroPQ/unified/packed-synthetic-only/v1",suite);
+    Bytes m=domain(compact?"FiroPQ/unified/packed-compact-synthetic/v1":"FiroPQ/unified/packed-synthetic-only/v1",suite);
     append(m,digest);number(m,public_out);coeff_bytes(m,t);number(m,outputs.size(),4);
     for(const auto& c:outputs)put_coin(m,c);return m;
 }
 }
 Bytes Suite::prove_packed_lab(const bloom::Ring& ring,const Seed& digest,std::size_t index,const Owned& input,
         const std::vector<Coin>& outputs,const std::vector<Opening>& openings,Amount public_out,
-        const Coeffs& t,const Seed& rnd)const{
+        const Coeffs& t,const Seed& rnd,bool compact)const{
     require(ring.nd==4*bloom::D&&ring.coeffs.size()%ring.nd==0&&index<ring.size()&&
       public_key(input.secret)==input.coin.key&&tag(input.secret)==t&&
       commit(input.opening)==input.coin.commitment&&openings.size()==outputs.size(),"packed input");
-    auto pp=unified_params(depth(ring.size()),outputs,public_out);
+    auto pp=unified_params(depth(ring.size()),outputs,public_out,compact);
     std::vector<Opening> all{input.opening};all.insert(all.end(),openings.begin(),openings.end());
-    auto v=value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,&all,true);
+    auto v=compact?compact_value(seed_,H_,G_,outputs,public_out,&all):value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,&all,true);
     auto w=binary_polys(input.secret,key_columns());w.insert(w.end(),v.witness.begin(),v.witness.end());
     for(std::size_t row=0;row<4;++row){auto p=eval(pp.A,w,row);
         for(std::size_t j=0;j<bloom::D;++j)require(p[j]==ring.coeffs[index*ring.nd+row*bloom::D+j],"packed membership");}
-    auto sig=bloom::sign(pp,ring,digest,index,flatten(w),packed_context(seed_,digest,outputs,public_out,t),rnd);
+    auto sig=bloom::sign(pp,ring,digest,index,flatten(w),packed_context(seed_,digest,outputs,public_out,t,compact),rnd);
     require(sig.tag==t&&!sig.proof.empty()&&sig.proof.size()<=MAX_PROOF,"packed proof shape");return sig.proof;
 }
 bool Suite::verify_packed_lab(const bloom::Ring& ring,const Seed& digest,const std::vector<Coin>& outputs,
-        Amount public_out,const Coeffs& t,const Bytes& proof)const{
+        Amount public_out,const Coeffs& t,const Bytes& proof,bool compact)const{
     try{
         if(ring.nd!=4*bloom::D||ring.coeffs.size()%ring.nd!=0||proof.empty()||proof.size()>MAX_PROOF||!residues(t,2*bloom::D))return false;
-        auto pp=unified_params(depth(ring.size()),outputs,public_out);
-        return bloom::verify(pp,ring,digest,packed_context(seed_,digest,outputs,public_out,t),{t,proof});
+        auto pp=unified_params(depth(ring.size()),outputs,public_out,compact);
+        return bloom::verify(pp,ring,digest,packed_context(seed_,digest,outputs,public_out,t,compact),{t,proof});
     }catch(...){return false;}
+}
+Bytes Suite::pack_response_lab(unsigned k,const std::vector<Coin>& o,Amount fee,const Bytes& proof,bool compact)const{
+    return bloom::pack_response_lab(unified_params(k,o,fee,compact).prm,proof);
+}
+Bytes Suite::unpack_response_lab(unsigned k,const std::vector<Coin>& o,Amount fee,const Bytes& proof,bool compact)const{
+    return bloom::unpack_response_lab(unified_params(k,o,fee,compact).prm,proof);
+}
+std::array<std::size_t,3> Suite::proof_bits_lab(unsigned k,const std::vector<Coin>& o,Amount fee,const Bytes& proof,bool compact)const{
+    return bloom::proof_bits_lab(unified_params(k,o,fee,compact).prm,proof);
 }
 Bytes Suite::prove_values(const std::vector<bloom::Poly>& ins,const std::vector<Coin>& outs,Amount pi,Amount po,const std::vector<Opening>& o,const Bytes& msg,const Seed& rnd)const{
     auto v=value_relation(seed_,H_,G_,ins,outs,pi,po,&o);

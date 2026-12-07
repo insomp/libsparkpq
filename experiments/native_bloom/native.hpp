@@ -55,9 +55,13 @@ public:
     // from the exact immutable ring. Never expose as a consensus verifier.
     Bytes prove_packed_lab(const bloom::Ring&,const Seed& digest,std::size_t index,const Owned&,
                           const std::vector<Coin>&,const std::vector<Opening>&,Amount,
-                          const Coeffs&,const Seed& randomness)const;
+                          const Coeffs&,const Seed& randomness,bool compact=false)const;
     bool verify_packed_lab(const bloom::Ring&,const Seed& digest,const std::vector<Coin>&,
-                           Amount,const Coeffs&,const Bytes&)const;
+                           Amount,const Coeffs&,const Bytes&,bool compact=false)const;
+    // Lossless experimental codec of the existing proof; not a consensus format.
+    Bytes pack_response_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,bool compact)const;
+    Bytes unpack_response_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,bool compact)const;
+    std::array<std::size_t,3> proof_bits_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,bool compact)const;
     Bytes prove_values(const std::vector<bloom::Poly>& inputs,const std::vector<Coin>& outputs,
                        Amount public_in,Amount public_out,const std::vector<Opening>&,
                        const Bytes& message,const Seed&) const;
@@ -73,7 +77,7 @@ private:
     bloom::Poly G_;
     bloom::PublicParams member_params(unsigned k)const;
     bloom::Ring member_ring(const std::vector<Coin>&,const bloom::Poly&,unsigned k)const;
-    bloom::PublicParams unified_params(unsigned k,const std::vector<Coin>& outputs,Amount public_out)const;
+    bloom::PublicParams unified_params(unsigned k,const std::vector<Coin>& outputs,Amount public_out,bool compact=false)const;
     bloom::Ring unified_ring(const std::vector<Coin>&)const;
     Bytes unified_message(const std::vector<Coin>& ring,const std::vector<Coin>& outputs,
                           Amount public_out,const Coeffs& tag,const Bytes& message)const;

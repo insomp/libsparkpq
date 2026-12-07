@@ -253,3 +253,37 @@ void reset_fold_profile();
 uint64_t fold_profile_ns();
 void set_fold_threads(unsigned n);""")
 ])
+
+# Lossless alternate wire encoding for response vectors. It is only a laboratory
+# transcode around the existing proof; the original verifier still checks it.
+edit("src/lrs.cpp",[
+    ("int rice_k(double s) { return int(std::floor(std::log2(s))); }",
+     "int rice_k(double s) { return int(std::floor(std::log2(s))); }\n"+
+     (pathlib.Path(__file__).parent/"response_codec.inc").read_text()),
+    ("    return check == cseed;\n}\n\n} // namespace bloom", """    return check == cseed;
+}
+std::vector<uint8_t> pack_response_lab(const Params& p,const std::vector<uint8_t>& proof){
+    auto a=parse_response(p,proof);BitWriter bw;
+    bw.bits(0x31435042,32);prefix_copy(bw,proof,a.prefix);
+    ans_put(bw,p,1,a.z1);ans_put(bw,p,2,a.z2);return bw.out;
+}
+std::vector<uint8_t> unpack_response_lab(const Params& p,const std::vector<uint8_t>& packed){
+    codec_check(!packed.empty()&&packed.size()<=131072);BitReader br{packed};
+    codec_check(br.bits(32)==0x31435042);auto prefix=prefix_bits(br,p)-32;
+    auto z1=ans_get(br,p,1,p.m1*D),z2=ans_get(br,p,2,p.m2*D);codec_finish(br);
+    BitWriter bw;for(std::size_t i=32;i<32+prefix;++i)bw.bit((packed[i/8]>>(i%8))&1);
+    bw.rice_vec(z1,exact_rice(p,1));bw.rice_vec(z2,exact_rice(p,2));
+    codec_check(bw.out.size()<=131072&&pack_response_lab(p,bw.out)==packed);return bw.out;
+}
+std::array<std::size_t,3> proof_bits_lab(const Params& p,const std::vector<uint8_t>& proof){
+    auto a=parse_response(p,proof);return {a.prefix,a.z1bits,a.z2bits};
+}
+} // namespace bloom""")
+])
+edit("include/bloom/lrs.h",[
+    ("struct SignStats {", """// Laboratory-only lossless response encoding, no proof-system change.
+std::vector<uint8_t> pack_response_lab(const Params&,const std::vector<uint8_t>&);
+std::vector<uint8_t> unpack_response_lab(const Params&,const std::vector<uint8_t>&);
+std::array<std::size_t,3> proof_bits_lab(const Params&,const std::vector<uint8_t>&);
+struct SignStats {""")
+])

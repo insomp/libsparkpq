@@ -47,6 +47,29 @@ int main(int argc,char** argv){try{
     auto digest=bloom::ring_digest(ring);auto c=Clock::now();
     if(k==0){Bytes serialized{'r','i','n','g'};for(auto w:ring.coeffs){serialized.push_back(uint8_t(w));serialized.push_back(uint8_t(w>>8));}
         Seed old{};bloom::Shake128(serialized).squeeze(old);check(old==digest,"streaming digest mismatch");}
+    const bool compact_test=argc>4&&std::string(argv[4])=="compact";
+    if(compact_test){
+        bloom::set_fold_backend("auto");bloom::set_fold_threads(threads);
+        std::cout<<"members,backend,threads,compact_relation,proof_bytes,encoded_bytes,prefix_bits,z1_bits,z2_bits,prove_ms,verify_ms,encode_ms,decode_ms,verified\n";
+        const unsigned reps=k==6?1:3;
+        for(bool compact:{false,true})for(unsigned rep=0;rep<reps;++rep){
+            auto a=Clock::now();auto proof=s.prove_packed_lab(ring,digest,index,owner,outputs,openings,10,tag,seed(10+rep),compact);auto b=Clock::now();
+            auto pack=s.pack_response_lab(k,outputs,10,proof,compact);auto c=Clock::now();
+            auto unpack=s.unpack_response_lab(k,outputs,10,pack,compact);auto d=Clock::now();
+            check(unpack==proof,"codec roundtrip");check(s.verify_packed_lab(ring,digest,outputs,10,tag,unpack,compact),"compact verification");auto e=Clock::now();
+            auto bits=s.proof_bits_lab(k,outputs,10,proof,compact);
+            std::cout<<n<<","<<bloom::get_fold_backend()<<","<<threads<<","<<compact<<","<<proof.size()<<","<<pack.size()<<","<<bits[0]<<","<<bits[1]<<","<<bits[2]<<","<<ms(a,b)<<","<<ms(d,e)<<","<<ms(b,c)<<","<<ms(c,d)<<",1"<<std::endl;
+            if(rep==0){
+                auto bad=pack;bad.pop_back();bool rejected=false;try{(void)s.unpack_response_lab(k,outputs,10,bad,compact);}catch(...){rejected=true;}check(rejected,"truncated compact accepted");
+                if(k==0){bad=pack;bad.push_back(0);rejected=false;try{(void)s.unpack_response_lab(k,outputs,10,bad,compact);}catch(...){rejected=true;}check(rejected,"trailing compact accepted");}
+                check(!s.verify_packed_lab(ring,digest,outputs,11,tag,unpack,compact),"fee tamper");
+                check(!s.verify_packed_lab(ring,digest,outputs,10,tag,unpack,!compact),"wrong relation accepted");
+                if(k==0){auto changed=outputs;changed[0].commitment[0]=(changed[0].commitment[0]+1)%bloom::P;
+                    check(!s.verify_packed_lab(ring,digest,changed,10,tag,unpack,compact),"output tamper");}
+            }
+        }
+        return 0;
+    }
     const bool compare=argc>4&&std::string(argv[4])=="compare";
     if(compare){
         // Compare the exact same proof, ring, digest and transaction on one host.
