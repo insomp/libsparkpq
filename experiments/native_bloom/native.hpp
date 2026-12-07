@@ -1,6 +1,7 @@
 #pragma once
 #include <bloom/lrs.h>
 #include <map>
+#include <iosfwd>
 #include <set>
 #include <variant>
 
@@ -62,6 +63,8 @@ public:
     Bytes pack_response_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,bool compact)const;
     Bytes unpack_response_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,bool compact)const;
     std::array<std::size_t,3> proof_bits_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,bool compact)const;
+    // Export only public masked responses of a verified deterministic lab proof.
+    void export_hinted_response_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,std::ostream&)const;
     Bytes prove_values(const std::vector<bloom::Poly>& inputs,const std::vector<Coin>& outputs,
                        Amount public_in,Amount public_out,const std::vector<Opening>&,
                        const Bytes& message,const Seed&) const;

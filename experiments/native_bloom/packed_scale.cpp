@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -47,6 +48,16 @@ int main(int argc,char** argv){try{
     auto digest=bloom::ring_digest(ring);auto c=Clock::now();
     if(k==0){Bytes serialized{'r','i','n','g'};for(auto w:ring.coeffs){serialized.push_back(uint8_t(w));serialized.push_back(uint8_t(w>>8));}
         Seed old{};bloom::Shake128(serialized).squeeze(old);check(old==digest,"streaming digest mismatch");}
+    if(argc>4&&std::string(argv[4])=="response"){
+        check(argc==6,"response output path required");
+        bloom::set_fold_backend("auto");bloom::set_fold_threads(threads);
+        auto a=Clock::now();auto proof=s.prove_packed_lab(ring,digest,index,owner,outputs,openings,10,tag,seed(10),true,true);auto b=Clock::now();
+        check(s.verify_packed_lab(ring,digest,outputs,10,tag,proof,true,true),"fixture verification");auto c=Clock::now();
+        std::ofstream stream(argv[5]);check(bool(stream),"open response fixture");
+        s.export_hinted_response_lab(k,outputs,10,proof,stream);stream.close();check(bool(stream),"write response fixture");
+        std::cout<<"members,proof_bytes,prove_ms,verify_ms,verified\n"<<n<<","<<proof.size()<<","<<ms(a,b)<<","<<ms(b,c)<<",1\n";
+        return 0;
+    }
     const bool hint_test=argc>4&&std::string(argv[4])=="hint";
     if(hint_test){
         bloom::set_fold_backend("auto");bloom::set_fold_threads(threads);

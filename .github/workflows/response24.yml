@@ -1,0 +1,71 @@
+name: BLOOM-U response compression feasibility exact 2^24
+on:
+  push:
+    branches: [research/bloom-unified]
+    paths:
+      - 'experiments/labrador_probe/**'
+      - '.github/workflows/response24.yml'
+  workflow_dispatch:
+jobs:
+  response:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone https://github.com/reubenyap/bloom-lrs.git "$RUNNER_TEMP/bloom-lrs"
+      - run: sudo apt-get update && sudo apt-get install -y libboost-dev clang libssl-dev
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$RUNNER_TEMP/bloom-lrs"
+      - run: cmake --build build --target sparkpq_bloom_packed_scale --parallel 2
+      - name: Export actual verified public response vectors and size budget
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          lscpu > results/cpu.txt
+          build/experiments/native_bloom/sparkpq_bloom_packed_scale 0 1 1 response results/smoke.txt | tee results/smoke.csv
+          available=$(awk '/MemAvailable:/{print $2}' /proc/meminfo)
+          if (( available < 11*1024*1024 )); then
+            echo "Insufficient RAM for exact ring" | tee results/blocker.txt
+            exit 1
+          fi
+          if [[ -f /sys/fs/cgroup/memory.max ]]; then
+            limit=$(cat /sys/fs/cgroup/memory.max)
+            if [[ "$limit" != max ]] && (( limit < 11*1024*1024*1024 )); then
+              echo "Insufficient cgroup memory" | tee results/blocker.txt
+              exit 1
+            fi
+          fi
+          build/experiments/native_bloom/sparkpq_bloom_packed_scale 6 4 12 response results/exact-response.txt | tee results/exact.csv
+          python3 experiments/labrador_probe/size_budget.py results/exact-response.txt | tee results/budget.txt
+      - name: Pinned LaBRADOR feasibility experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -qw avx512f /proc/cpuinfo || ! grep -qw avx512bw /proc/cpuinfo; then
+            echo "Toolkit requires AVX-512; no external proof measured on this runner." | tee results/labrador-blocker.txt
+            exit 0
+          fi
+          git clone https://github.com/lazer-crypto/labrador.git "$RUNNER_TEMP/labrador"
+          git -C "$RUNNER_TEMP/labrador" checkout --detach c1ae0e612d5accd9e7d9d1c264951c1afe949c83
+          cp experiments/labrador_probe/response_probe.c "$RUNNER_TEMP/labrador/"
+          cd "$RUNNER_TEMP/labrador"
+          clang -std=gnu2x -O3 -DNDEBUG -fwrapv -ffast-math -march=native \
+            response_probe.c pack.c labrador_core.c labradoodle.c labrador.c labrador_tail.c timing.c \
+            test_constraints_setup.c proofsystem.c constraints.c comkey.c data.c polx.c poly.c polz.c \
+            aesctr.c randombytes.c fips202.c ntt.c jlproj.c gaussian.c rejection.c lnp.c -o response_probe -lm
+          cd "$GITHUB_WORKSPACE"
+          echo 'mode,zk,degree,modulus,radix_polynomials,rounds,replaced_bits,estimated_outer_bits,retained_bits,estimated_total_bytes,setup_ms,prove_ms,verify_ms,verified' > results/probe.csv
+          for mode in z1 both; do
+            for zk in zk0 zk1; do
+              if "$RUNNER_TEMP/labrador/response_probe" results/exact-response.txt "$mode" "$zk" > "results/$mode-$zk.log" 2>&1; then
+                grep '^RESULT,' "results/$mode-$zk.log" | sed 's/^RESULT,//' | tee -a results/probe.csv
+              else
+                echo "$mode/$zk failed; inspect log" | tee -a results/labrador-blocker.txt
+              fi
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bloom-u-response24-results
+          path: results/

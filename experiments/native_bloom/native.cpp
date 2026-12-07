@@ -365,6 +365,9 @@ Bytes Suite::unpack_response_lab(unsigned k,const std::vector<Coin>& o,Amount fe
 std::array<std::size_t,3> Suite::proof_bits_lab(unsigned k,const std::vector<Coin>& o,Amount fee,const Bytes& proof,bool compact)const{
     return bloom::proof_bits_lab(unified_params(k,o,fee,compact).prm,proof);
 }
+void Suite::export_hinted_response_lab(unsigned k,const std::vector<Coin>& o,Amount fee,const Bytes& proof,std::ostream& out)const{
+    bloom::export_hinted_response_lab(unified_params(k,o,fee,true).prm,proof,out);
+}
 Bytes Suite::prove_values(const std::vector<bloom::Poly>& ins,const std::vector<Coin>& outs,Amount pi,Amount po,const std::vector<Opening>& o,const Bytes& msg,const Seed& rnd)const{
     auto v=value_relation(seed_,H_,G_,ins,outs,pi,po,&o);
     auto sig=bloom::sign(v.pp,v.ring,bloom::ring_digest(v.ring),0,flatten(v.witness),msg,rnd);

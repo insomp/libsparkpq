@@ -349,3 +349,33 @@ static PolyVec secret_polys(const SecretKey& sk) {"""),
         for(size_t i=0;i<P.ncm;++i)w[i]=poly_sub(poly_add(w[i],A2z2[i]),poly_mul(c,tA[i]));
     }""")
 ])
+
+# Extract transmitted, already-masked public response vectors from the hinted
+# deterministic laboratory fixture. No secret wallet witness is exported.
+edit("include/bloom/lrs.h",[
+    ("#include <array>", "#include <array>\n#include <iosfwd>"),
+    ("void enable_hints_lab(PublicParams&);", """void enable_hints_lab(PublicParams&);
+void export_hinted_response_lab(const Params&,const std::vector<uint8_t>&,std::ostream&);""")
+])
+edit("src/lrs.cpp",[
+    ("#include <algorithm>", "#include <algorithm>\n#include <ostream>"),
+    ("std::array<std::size_t,3> proof_bits_lab(const Params& p,const std::vector<uint8_t>& proof){",
+     """void export_hinted_response_lab(const Params& p,const std::vector<uint8_t>& proof,std::ostream& out){
+    codec_check(!proof.empty()&&proof.size()<=131072&&p.m2>p.ncm);
+    BitReader br{proof};
+    for(size_t i=0;i<p.ncm*D;++i)codec_check(br.bits(32-HINT_DROP)<=ta_hi(Q-1));
+    (void)br.polys(1+NY);(void)br.rice_vec(RP,exact_rice(p,3));
+    (void)br.polys(p.k);(void)br.polys(NG);
+    for(size_t i=0;i<NG*(D-2);++i)codec_check(br.bits(32)<Q);
+    (void)br.polys(2);for(unsigned i=0;i<32;++i)(void)br.bits(8);
+    codec_check(br.ok);const auto prefix=br.pos;
+    auto z1=br.rice_vec(p.m1*D,exact_rice(p,1));const auto b1=br.pos-prefix;
+    auto z2=br.rice_vec((p.m2-p.ncm)*D,exact_rice(p,2));const auto b2=br.pos-prefix-b1;
+    auto hints=br.rice_vec(p.ncm*D,1);const auto bh=br.pos-prefix-b1-b2;
+    codec_finish(br);
+    out<<z1.size()<<' '<<z2.size()<<' '<<hints.size()<<' '<<prefix<<' '<<b1<<' '<<b2<<' '<<bh<<'\\n';
+    for(const auto* v:{&z1,&z2,&hints}){for(auto x:*v)out<<x<<' ';out<<'\\n';}
+    codec_check(bool(out));
+}
+std::array<std::size_t,3> proof_bits_lab(const Params& p,const std::vector<uint8_t>& proof){""")
+])
