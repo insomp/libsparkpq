@@ -47,6 +47,24 @@ int main(int argc,char** argv){try{
     auto digest=bloom::ring_digest(ring);auto c=Clock::now();
     if(k==0){Bytes serialized{'r','i','n','g'};for(auto w:ring.coeffs){serialized.push_back(uint8_t(w));serialized.push_back(uint8_t(w>>8));}
         Seed old{};bloom::Shake128(serialized).squeeze(old);check(old==digest,"streaming digest mismatch");}
+    const bool hint_test=argc>4&&std::string(argv[4])=="hint";
+    if(hint_test){
+        bloom::set_fold_backend("auto");bloom::set_fold_threads(threads);
+        std::cout<<"members,backend,threads,hinted,proof_bytes,prove_ms,verify_ms,verified\n";
+        for(bool hinted:{false,true})for(unsigned rep=0;rep<(k==6?1u:3u);++rep){
+            auto a=Clock::now();auto proof=s.prove_packed_lab(ring,digest,index,owner,outputs,openings,10,tag,seed(10+rep),true,hinted);auto b=Clock::now();
+            check(s.verify_packed_lab(ring,digest,outputs,10,tag,proof,true,hinted),"hint verification");auto c=Clock::now();
+            std::cout<<n<<","<<bloom::get_fold_backend()<<","<<threads<<","<<hinted<<","<<proof.size()<<","<<ms(a,b)<<","<<ms(b,c)<<",1"<<std::endl;
+            if(rep==0){
+                check(!s.verify_packed_lab(ring,digest,outputs,11,tag,proof,true,hinted),"fee tamper");
+                check(!s.verify_packed_lab(ring,digest,outputs,10,tag,proof,true,!hinted),"wrong format");
+                auto bad=proof;bad.pop_back();check(!s.verify_packed_lab(ring,digest,outputs,10,tag,bad,true,hinted),"truncation");
+                if(k==0){bad=proof;bad.back()^=1;check(!s.verify_packed_lab(ring,digest,outputs,10,tag,bad,true,hinted),"tail tamper");
+                    bad=proof;bad[0]^=1;check(!s.verify_packed_lab(ring,digest,outputs,10,tag,bad,true,hinted),"commitment tamper");}
+            }
+        }
+        return 0;
+    }
     const bool compact_test=argc>4&&std::string(argv[4])=="compact";
     if(compact_test){
         bloom::set_fold_backend("auto");bloom::set_fold_threads(threads);

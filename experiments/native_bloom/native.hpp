@@ -55,9 +55,9 @@ public:
     // from the exact immutable ring. Never expose as a consensus verifier.
     Bytes prove_packed_lab(const bloom::Ring&,const Seed& digest,std::size_t index,const Owned&,
                           const std::vector<Coin>&,const std::vector<Opening>&,Amount,
-                          const Coeffs&,const Seed& randomness,bool compact=false)const;
+                          const Coeffs&,const Seed& randomness,bool compact=false,bool hinted=false)const;
     bool verify_packed_lab(const bloom::Ring&,const Seed& digest,const std::vector<Coin>&,
-                           Amount,const Coeffs&,const Bytes&,bool compact=false)const;
+                           Amount,const Coeffs&,const Bytes&,bool compact=false,bool hinted=false)const;
     // Lossless experimental codec of the existing proof; not a consensus format.
     Bytes pack_response_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,bool compact)const;
     Bytes unpack_response_lab(unsigned k,const std::vector<Coin>&,Amount,const Bytes&,bool compact)const;

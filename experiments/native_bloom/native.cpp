@@ -333,11 +333,12 @@ Bytes packed_context(const Seed& suite,const Seed& digest,const std::vector<Coin
 }
 Bytes Suite::prove_packed_lab(const bloom::Ring& ring,const Seed& digest,std::size_t index,const Owned& input,
         const std::vector<Coin>& outputs,const std::vector<Opening>& openings,Amount public_out,
-        const Coeffs& t,const Seed& rnd,bool compact)const{
+        const Coeffs& t,const Seed& rnd,bool compact,bool hinted)const{
     require(ring.nd==4*bloom::D&&ring.coeffs.size()%ring.nd==0&&index<ring.size()&&
       public_key(input.secret)==input.coin.key&&tag(input.secret)==t&&
       commit(input.opening)==input.coin.commitment&&openings.size()==outputs.size(),"packed input");
     auto pp=unified_params(depth(ring.size()),outputs,public_out,compact);
+    if(hinted)bloom::enable_hints_lab(pp);
     std::vector<Opening> all{input.opening};all.insert(all.end(),openings.begin(),openings.end());
     auto v=compact?compact_value(seed_,H_,G_,outputs,public_out,&all):value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,&all,true);
     auto w=binary_polys(input.secret,key_columns());w.insert(w.end(),v.witness.begin(),v.witness.end());
@@ -347,10 +348,11 @@ Bytes Suite::prove_packed_lab(const bloom::Ring& ring,const Seed& digest,std::si
     require(sig.tag==t&&!sig.proof.empty()&&sig.proof.size()<=MAX_PROOF,"packed proof shape");return sig.proof;
 }
 bool Suite::verify_packed_lab(const bloom::Ring& ring,const Seed& digest,const std::vector<Coin>& outputs,
-        Amount public_out,const Coeffs& t,const Bytes& proof,bool compact)const{
+        Amount public_out,const Coeffs& t,const Bytes& proof,bool compact,bool hinted)const{
     try{
         if(ring.nd!=4*bloom::D||ring.coeffs.size()%ring.nd!=0||proof.empty()||proof.size()>MAX_PROOF||!residues(t,2*bloom::D))return false;
         auto pp=unified_params(depth(ring.size()),outputs,public_out,compact);
+    if(hinted)bloom::enable_hints_lab(pp);
         return bloom::verify(pp,ring,digest,packed_context(seed_,digest,outputs,public_out,t,compact),{t,proof});
     }catch(...){return false;}
 }

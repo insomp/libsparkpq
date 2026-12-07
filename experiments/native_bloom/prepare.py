@@ -287,3 +287,65 @@ std::vector<uint8_t> unpack_response_lab(const Params&,const std::vector<uint8_t
 std::array<std::size_t,3> proof_bits_lab(const Params&,const std::vector<uint8_t>&);
 struct SignStats {""")
 ])
+
+# Structured ABDLOP + rounding/hints (separate experimental proof format).
+edit("include/bloom/lrs.h",[
+    ("    bool experimental = false;", "    bool experimental = false;\n    bool hinted_lab = false;"),
+    ("struct SignStats {", "void enable_hints_lab(PublicParams&);\nstruct SignStats {")
+])
+edit("src/lrs.cpp",[
+    ("// ---------- the proved statement (S1)-(S5) after batching ----------",
+     (pathlib.Path(__file__).parent/"hint_commitment.inc").read_text()+"\n// ---------- the proved statement (S1)-(S5) after batching ----------"),
+    ("static PolyVec secret_polys(const SecretKey& sk) {", """void enable_hints_lab(PublicParams& pp){
+    if(!pp.experimental||pp.prm.m2<=pp.prm.ncm)throw std::invalid_argument("hinted parameters");
+    const auto n=pp.prm.ncm,m=pp.prm.m2;
+    for(size_t i=0;i<n;++i)for(size_t j=0;j<n;++j){
+        auto& a=pp.A2[i*m+(m-n)+j];a={};if(i==j)a[0]=1;
+    }
+    for(size_t i=0;i<pp.Bm.size()/m;++i)for(size_t j=m-n;j<m;++j)pp.Bm[i*m+j]={};
+    pp.A2h=to_ntt(pp.A2);pp.Bmh=to_ntt(pp.Bm);pp.hinted_lab=true;
+}
+static PolyVec secret_polys(const SecretKey& sk) {"""),
+    ("        tr.absorb(90, ext);","        if(pp.hinted_lab)ext.push_back(0x48);\n        tr.absorb(90, ext);"),
+    ("        for (std::size_t i = 0; i < P.ncm; i++) add_to(tA[i], A2s2[i]);",
+     "        for (std::size_t i = 0; i < P.ncm; i++) add_to(tA[i], A2s2[i]);\n        if(pp.hinted_lab)tA=ta_round(tA);"),
+    ("        tr.absorb(15, w);","        if(pp.hinted_lab)w=w_round(w);\n        tr.absorb(15, w);"),
+    ("        BitWriter bw;\n        bw.polys(tA);", """        std::vector<int64_t> hints;
+        if(pp.hinted_lab){
+            z2.resize((m2-P.ncm)*D);
+            auto padded=z2;padded.resize(m2*D,0);
+            auto r=hint_residual(pp,polys_of(z1),polys_of(padded),c,tA);
+            for(size_t i=0;i<P.ncm;++i)for(size_t j=0;j<D;++j)hints.push_back(hint_delta(w[i][j],w_hi(r[i][j])));
+            PolyVec recovered;
+            if(!hint_reconstruct(P,r,hints,z2,recovered)||recovered!=w)continue;
+        }
+        BitWriter bw;
+        if(pp.hinted_lab){for(auto& p:tA)for(auto x:p)bw.bits(x,32-HINT_DROP);}
+        else bw.polys(tA);"""),
+    ("        bw.rice_vec(z2, exact_rice(P,2));\n        sig.proof", "        bw.rice_vec(z2, exact_rice(P,2));\n        if(pp.hinted_lab)bw.rice_vec(hints,1);\n        sig.proof"),
+    ("    const PolyVec tA = br.polys(P.ncm), tb_ty = br.polys(1 + NY);", """    PolyVec tA;
+    if(pp.hinted_lab){
+        tA.resize(P.ncm);
+        for(auto& p:tA)for(auto& x:p){x=uint32_t(br.bits(32-HINT_DROP));if(x>ta_hi(Q-1))return false;}
+    }else tA=br.polys(P.ncm);
+    const PolyVec tb_ty=br.polys(1+NY);"""),
+    ("    const auto z1 = br.rice_vec(m1 * D, exact_rice(P,1)), z2 = br.rice_vec(m2 * D, exact_rice(P,2));",
+     """    const auto z1=br.rice_vec(m1*D,exact_rice(P,1));
+    auto z2=br.rice_vec((pp.hinted_lab?m2-P.ncm:m2)*D,exact_rice(P,2));
+    std::vector<int64_t> hints;
+    if(pp.hinted_lab)hints=br.rice_vec(P.ncm*D,1);"""),
+    ("    if (norm2(z2)*b2 > a2*2*m2*D) return false;",
+     "    if (!pp.hinted_lab&&norm2(z2)*b2 > a2*2*m2*D) return false;\n    if(pp.hinted_lab){const Exact b=hinted_bound(P);if(norm2(z2)>b*b)return false;}"),
+    ("    const PolyVec Z1 = polys_of(z1), Z2 = polys_of(z2);",
+     "    auto padded=z2;if(pp.hinted_lab)padded.resize(m2*D,0);\n    const PolyVec Z1=polys_of(z1), Z2=polys_of(padded);"),
+    ("    PolyVec w = matvec(pp.A1h, P.ncm, m1, Z1.data());\n    const PolyVec A2z2 = matvec(pp.A2h, P.ncm, m2, Z2.data());\n    for (std::size_t i = 0; i < P.ncm; i++) w[i] = poly_sub(poly_add(w[i], A2z2[i]), poly_mul(c, tA[i]));",
+     """    PolyVec w;
+    if(pp.hinted_lab){
+        auto r=hint_residual(pp,Z1,Z2,c,tA);
+        if(!hint_reconstruct(P,r,hints,z2,w))return false;
+    }else{
+        w=matvec(pp.A1h,P.ncm,m1,Z1.data());
+        const PolyVec A2z2=matvec(pp.A2h,P.ncm,m2,Z2.data());
+        for(size_t i=0;i<P.ncm;++i)w[i]=poly_sub(poly_add(w[i],A2z2[i]),poly_mul(c,tA[i]));
+    }""")
+])
