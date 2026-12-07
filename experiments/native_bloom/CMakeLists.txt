@@ -117,3 +117,8 @@ target_link_libraries(sparkpq_bloom_mapped_module PRIVATE sparkpq_bloom_experime
 add_test(NAME sparkpq_bloom_mapped_module_smoke COMMAND sparkpq_bloom_mapped_module 0 1 8)
 set_tests_properties(sparkpq_bloom_mapped_module_smoke PROPERTIES TIMEOUT 600)
 endif()
+
+add_executable(sparkpq_bloom_packed_module packed_module_bench.cpp)
+target_link_libraries(sparkpq_bloom_packed_module PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_packed_module_smoke COMMAND sparkpq_bloom_packed_module 0 1 1)
+set_tests_properties(sparkpq_bloom_packed_module_smoke PROPERTIES TIMEOUT 600)
