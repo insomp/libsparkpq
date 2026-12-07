@@ -59,3 +59,7 @@ set_tests_properties(sparkpq_bloom_unified_bench PROPERTIES TIMEOUT 600)
 add_executable(sparkpq_bloom_packed_scale packed_scale.cpp)
 target_link_libraries(sparkpq_bloom_packed_scale PRIVATE sparkpq_bloom_experiment)
 add_test(NAME sparkpq_bloom_packed_smoke COMMAND sparkpq_bloom_packed_scale 0 1 1)
+
+add_executable(sparkpq_bloom_fold_equivalence fold_equivalence.cpp)
+target_link_libraries(sparkpq_bloom_fold_equivalence PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_fold_equivalence COMMAND sparkpq_bloom_fold_equivalence)

@@ -1,0 +1,59 @@
+name: BLOOM-U exact 2^24 SIMD verifier comparison
+on:
+  push:
+    branches: [research/bloom-unified]
+    paths:
+      - 'experiments/native_bloom/fold_simd.inc'
+      - '.github/workflows/fast24.yml'
+  workflow_dispatch:
+jobs:
+  exact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone https://github.com/reubenyap/bloom-lrs.git "$RUNNER_TEMP/bloom-lrs"
+      - run: sudo apt-get update && sudo apt-get install -y libboost-dev time
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$RUNNER_TEMP/bloom-lrs"
+      - run: cmake --build build --target sparkpq_bloom_packed_scale sparkpq_bloom_fold_equivalence --parallel 2
+      - name: Differential tests and exact benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          lscpu > results/cpu.txt
+          c++ --version > results/compiler.txt
+          cat /proc/meminfo > results/memory.txt
+          nproc | tee results/available-threads.txt
+          build/experiments/native_bloom/sparkpq_bloom_fold_equivalence | tee results/equivalence.txt
+          build/experiments/native_bloom/sparkpq_bloom_packed_scale 0 1 1 compare 2>results/smoke.log | tee results/smoke.csv
+          build/experiments/native_bloom/sparkpq_bloom_packed_scale 2 4 1 compare 2>results/small.log | tee results/small.csv
+          available=$(awk '/MemAvailable:/{print $2}' /proc/meminfo)
+          if (( available < 11*1024*1024 )); then
+            echo "Insufficient RAM for exact ring" | tee results/blocker.txt
+            exit 1
+          fi
+          if [[ -f /sys/fs/cgroup/memory.max ]]; then
+            limit=$(cat /sys/fs/cgroup/memory.max)
+            if [[ "$limit" != max ]] && (( limit < 11*1024*1024*1024 )); then
+              echo "Insufficient cgroup memory" | tee results/blocker.txt
+              exit 1
+            fi
+          fi
+          /usr/bin/time -v -o results/peak-rss.txt build/experiments/native_bloom/sparkpq_bloom_packed_scale 6 4 12 compare 2>results/exact.log | tee results/exact.csv
+          python3 - <<'PY'
+          import csv,statistics,collections
+          groups=collections.defaultdict(list)
+          with open('results/exact.csv') as f:
+              for r in csv.DictReader(f):
+                  groups[(r['backend'],r['threads'])].append(float(r['verify_ms']))
+          base=statistics.median(groups[('reference','4')])
+          for (b,t),v in groups.items():
+              med=statistics.median(v)
+              print(f'{b} threads={t}: median={med:.3f} ms; speedup vs reference 4 threads={base/med:.3f}x')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bloom-u-fast24-results
+          path: results/

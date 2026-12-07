@@ -201,3 +201,55 @@ edit("src/lrs.cpp",[
     Seed d;
     Shake128(prefix,ring.coeffs).squeeze(d);""")
 ])
+
+# Exact SIMD kernels, selected explicitly at runtime. Default is original reference.
+edit("src/arith.cpp",[
+    ("#include <thread>", """#include <thread>
+#include <chrono>
+#include <stdexcept>
+#include <string_view>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#endif"""),
+    ("std::vector<int16_t> centre(std::span<const uint16_t> phi) {",
+     (pathlib.Path(__file__).parent / "fold_simd.inc").read_text() +
+     "\nstd::vector<int16_t> centre(std::span<const uint16_t> phi) {"),
+    ("void set_fold_threads(unsigned n) { fold_threads = n ? n : 1; }", """void set_fold_threads(unsigned n) { fold_threads = n ? n : 1; }
+bool set_fold_backend(std::string_view name) {
+    if(name=="reference"){fast_dots=nullptr;fold_backend_name="reference";return true;}
+#if defined(SPARKPQ_X86_FOLD)
+    __builtin_cpu_init();
+    if((name=="auto"||name=="avx512") && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw")){
+        fast_dots=dots_avx512;fold_backend_name="avx512";return true;
+    }
+    if((name=="auto"||name=="avx2") && __builtin_cpu_supports("avx2")){
+        fast_dots=dots_avx2;fold_backend_name="avx2";return true;
+    }
+#endif
+    if(name=="auto"){fast_dots=nullptr;fold_backend_name="reference";return true;}
+    return false;
+}
+const char* get_fold_backend(){return fold_backend_name;}
+void reset_fold_profile(){fold_elapsed_ns=0;}
+uint64_t fold_profile_ns(){return fold_elapsed_ns;}"""),
+    ("dots(ph.data(), rows, len, &cols[c * len], &out[c], ncols);",
+     "dots_dispatch(ph.data(), rows, len, &cols[c * len], &out[c], ncols);"),
+    ("dots(ph.data(), L, len, &cols[(a * M + r) * len], &out[r * L * DT + a], DT);",
+     "dots_dispatch(ph.data(), L, len, &cols[(a * M + r) * len], &out[r * L * DT + a], DT);"),
+    ("    constexpr std::size_t L = 8, DT = 8;\n    const std::size_t M = cols.size() / len / DT;",
+     "    const auto started=std::chrono::steady_clock::now();\n    constexpr std::size_t L = 8, DT = 8;\n    const std::size_t M = cols.size() / len / DT;"),
+    ("    return out;\n}\n\n} // namespace bloom", """    fold_elapsed_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-started).count());
+    return out;
+}
+
+} // namespace bloom""")
+])
+edit("include/bloom/arith.h",[
+    ("#include <vector>", "#include <vector>\n#include <string_view>"),
+    ("void set_fold_threads(unsigned n);", """// Lab-only global settings; set before launching work, never concurrently.
+bool set_fold_backend(std::string_view name);
+const char* get_fold_backend();
+void reset_fold_profile();
+uint64_t fold_profile_ns();
+void set_fold_threads(unsigned n);""")
+])

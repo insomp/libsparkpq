@@ -5,6 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 using namespace sparkpq::native_bloom;
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -46,6 +47,39 @@ int main(int argc,char** argv){try{
     auto digest=bloom::ring_digest(ring);auto c=Clock::now();
     if(k==0){Bytes serialized{'r','i','n','g'};for(auto w:ring.coeffs){serialized.push_back(uint8_t(w));serialized.push_back(uint8_t(w>>8));}
         Seed old{};bloom::Shake128(serialized).squeeze(old);check(old==digest,"streaming digest mismatch");}
+    const bool compare=argc>4&&std::string(argv[4])=="compare";
+    if(compare){
+        // Compare the exact same proof, ring, digest and transaction on one host.
+        bloom::set_fold_backend("reference");bloom::set_fold_threads(threads);
+        auto start=Clock::now();auto proof=s.prove_packed_lab(ring,digest,index,owner,outputs,openings,10,tag,seed(10));auto stop=Clock::now();
+        std::cout<<"members,backend,threads,proof_bytes,repetition,verify_ms,fold_ms,verified\n";
+        std::cerr<<"reference prove_ms="<<ms(start,stop)<<" proof_bytes="<<proof.size()<<"\n";
+        const unsigned cpus=std::max(1u,std::thread::hardware_concurrency());
+        for(const char* backend:{"reference","avx2","avx512"}){
+            if(!bloom::set_fold_backend(backend)){std::cerr<<"unavailable "<<backend<<"\n";continue;}
+            // Prove once on each backend, assert bit-identical serialization.
+            bloom::set_fold_threads(threads);
+            if(std::string(backend)!="reference"){
+                auto st=Clock::now();auto other=s.prove_packed_lab(ring,digest,index,owner,outputs,openings,10,tag,seed(10));auto en=Clock::now();
+                check(other==proof,"SIMD proof bytes differ");std::cerr<<backend<<" prove_ms="<<ms(st,en)<<" identical proof\n";
+            }
+            for(unsigned t:{1u,2u,4u,8u,16u,32u}){
+                if(t>cpus || (std::string(backend)=="reference"&&t!=threads))continue;
+                bloom::set_fold_threads(t);
+                for(unsigned rep=1;rep<=3;++rep){
+                    bloom::reset_fold_profile();auto st=Clock::now();
+                    check(s.verify_packed_lab(ring,digest,outputs,10,tag,proof),"compare verification");
+                    auto en=Clock::now();
+                    std::cout<<n<<","<<bloom::get_fold_backend()<<","<<t<<","<<proof.size()<<","<<rep<<","<<ms(st,en)<<","<<double(bloom::fold_profile_ns())/1e6<<",1"<<std::endl;
+                }
+            }
+            bloom::set_fold_threads(threads);
+            check(!s.verify_packed_lab(ring,digest,outputs,11,tag,proof),"fee tamper");
+            auto broken=proof;broken[broken.size()/2]^=1;check(!s.verify_packed_lab(ring,digest,outputs,10,tag,broken),"proof tamper");
+        }
+        std::cerr<<"digest_ms="<<ms(b,c)<<" ring_build_ms="<<ms(a,b)<<"\n";
+        return 0;
+    }
     std::cerr<<"generated and digested "<<n<<" columns; starting proof\n";
     auto proof=s.prove_packed_lab(ring,digest,index,owner,outputs,openings,10,tag,seed(10));auto d=Clock::now();
     std::cerr<<"proof generated: "<<proof.size()<<" bytes; verifying\n";
