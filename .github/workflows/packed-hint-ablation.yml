@@ -1,0 +1,32 @@
+name: Packed offline commitment rounding ablation
+on:
+  push:
+    branches: [research/packed-proof-size]
+    paths:
+      - "experiments/native_bloom/packed_offline_two/size_bench/hint_ablation/**"
+      - ".github/workflows/packed-hint-ablation.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libboost-dev libssl-dev
+      - name: Measure and verify three commitment rounding profiles at 16,777,216 positions
+        working-directory: experiments/native_bloom/packed_offline_two
+        shell: bash
+        run: |
+          set -euo pipefail
+          FOLD_THREADS=4 bash reproduce.sh "$RUNNER_TEMP/hint-results" 6 --hint-ablation
+      - name: Archive public signed frames, fixtures and measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packed-hint-ablation-results
+          path: ${{ runner.temp }}/hint-results/
+          if-no-files-found: warn
