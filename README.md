@@ -111,3 +111,7 @@ See [protocol notes](docs/PROTOCOL.md) and [Firo integration](docs/FIRO_INTEGRAT
 ## License
 
 MIT, chosen to align with Firo's repository license. The code is newly written research scaffolding; no upstream Firo source or paper implementation is bundled. Confirm licensing for any future third-party BLOOM implementation before inclusion.
+
+## Arbitrary-amount Spark PQ
+
+See [PQ_OPERATIONS.md](docs/PQ_OPERATIONS.md). The denomination pool has been removed from this branch. The confidential transaction laboratory has no public per-coin amount field, and requires both the exact BLOOM LRS and linked post-quantum value verifier. Neither actual provider is supplied.
