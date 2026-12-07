@@ -11,6 +11,7 @@ struct Issued { uint64_t index{}; Address address; };
 struct View { Root root{}; Seed chain{}, suite{}; };
 struct Received { uint64_t index{}; Coin coin; Opening opening; };
 struct PaymentNote { Coin coin; Opening opening; };
+struct Recipient { Address address; Amount amount{}; };
 Root new_root();
 Bytes encode_address(const Address&);
 Address decode_address(const Bytes&);
@@ -22,6 +23,9 @@ public:
     View view() const;
     std::optional<Received> scan(const Coin&,uint64_t index)const;
     Owned recover(const Received&)const;
+    MintPQ mint(const LabPool&,const Seed& funding,Amount funding_value,Amount fee,const std::vector<Recipient>&)const;
+    SpendPQ spend(const LabPool&,const std::vector<Received>&,const std::vector<Recipient>&,
+                  const std::vector<Payment>& exits,Amount fee,std::size_t cover_start=0,std::size_t cover_count=64)const;
 private:
     Suite suite_; Seed chain_; Root spending_, viewing_;
 };

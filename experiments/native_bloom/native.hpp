@@ -62,6 +62,8 @@ public:
     std::vector<Coin> cover(const SpendPQ&)const;
     const std::vector<Coin>& ring()const{return state_.coins;}
     const Seed& tip()const{return state_.tip;}
+    const Seed& chain()const{return chain_;}
+    const Seed& suite_seed()const{return suite_.seed();}
     uint64_t height()const{return state_.height;}
     Amount outstanding()const{return state_.outstanding;}
     bool spent(const Coeffs& t)const{return state_.tags.contains(t);}

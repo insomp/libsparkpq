@@ -144,6 +144,47 @@ Owned Wallet::recover(const Received& r)const{
     need(checked&&checked->opening.amount==r.opening.amount&&checked->opening.randomness==r.opening.randomness&&own.coin.key==r.coin.key,"invalid received opening");
     return {r.coin,r.opening,std::move(own.secret)};
 }
+MintPQ Wallet::mint(const LabPool& pool,const Seed& funding,Amount value,Amount fee,const std::vector<Recipient>& recipients)const{
+    need(pool.chain()==chain_&&pool.suite_seed()==suite_.seed()&&pool.funding_available(funding),"wrong pool/funding");
+    need(!recipients.empty()&&recipients.size()<=MAX_ITEMS&&value>fee&&value<=MAX_AMOUNT,"mint limits");
+    Amount sum=fee;MintPQ t{funding,fee,{},{}};std::vector<Opening> openings;std::set<Coeffs> keys;
+    for(const auto& r:recipients){
+        need(r.amount>0&&r.amount<=value-sum&&keys.insert(r.address.key).second,"mint value/duplicate key");
+        need(std::none_of(pool.ring().begin(),pool.ring().end(),[&](const Coin& c){return c.key==r.address.key;}),"already used invoice");
+        sum+=r.amount;auto note=pay(suite_,chain_,r.address,r.amount);t.coins.push_back(std::move(note.coin));openings.push_back(std::move(note.opening));
+    }
+    need(sum==value,"mint balance");auto rng=new_root();
+    t.value_proof=suite_.prove_values({},t.coins,value,fee,openings,pool.message(t),rng);OPENSSL_cleanse(rng.data(),rng.size());return t;
+}
+SpendPQ Wallet::spend(const LabPool& pool,const std::vector<Received>& received,const std::vector<Recipient>& recipients,
+                     const std::vector<Payment>& exits,Amount fee,std::size_t start,std::size_t count)const{
+    need(pool.chain()==chain_&&pool.suite_seed()==suite_.seed(),"wrong pool");
+    need(!received.empty()&&received.size()<=MAX_ITEMS&&recipients.size()<=MAX_ITEMS&&exits.size()<=MAX_ITEMS&&
+         (!recipients.empty()||!exits.empty())&&fee<=MAX_AMOUNT,"spend limits");
+    SpendPQ t;t.anchor=pool.tip();t.fee=fee;t.cover_start=start;t.cover_count=count;t.exits=exits;
+    auto ring=pool.cover(t);std::vector<SpendWitness> witnesses;std::vector<Opening> openings;
+    std::vector<bloom::Poly> refreshed;std::set<Coeffs> tags,keys;Amount input_total=0,output_total=fee;
+    for(const auto& r:received){
+        auto own=recover(r);
+        need(own.opening.amount<=MAX_AMOUNT-input_total,"input total overflow");input_total+=own.opening.amount;
+        auto it=std::find_if(ring.begin(),ring.end(),[&](const Coin& c){return c.key==own.coin.key&&c.commitment==own.coin.commitment&&c.note==own.coin.note;});
+        need(it!=ring.end(),"coin outside cover");auto tag=suite_.tag(own.secret);
+        need(!pool.spent(tag)&&tags.insert(tag).second,"already spent");
+        auto rng=new_root();auto o=suite_.blind(own.opening.amount,rng);OPENSSL_cleanse(rng.data(),rng.size());
+        auto D=suite_.commit(o);refreshed.push_back(D);openings.push_back(o);t.inputs.push_back({tag,D,{}});
+        witnesses.push_back({std::size_t(it-ring.begin()),std::move(own),std::move(o)});
+    }
+    for(const auto& e:exits){need(e.amount>0&&e.amount<=MAX_AMOUNT-output_total&&!e.script.empty()&&e.script.size()<=1024,"exit");output_total+=e.amount;}
+    for(const auto& r:recipients){
+        need(r.amount>0&&r.amount<=MAX_AMOUNT-output_total&&keys.insert(r.address.key).second,"output value/duplicate key");
+        need(std::none_of(pool.ring().begin(),pool.ring().end(),[&](const Coin& c){return c.key==r.address.key;}),"already used invoice");
+        output_total+=r.amount;auto note=pay(suite_,chain_,r.address,r.amount);t.coins.push_back(std::move(note.coin));openings.push_back(std::move(note.opening));
+    }
+    need(input_total==output_total,"spend balance");const auto msg=pool.message(t);
+    for(std::size_t i=0;i<witnesses.size();++i){auto rng=new_root();t.inputs[i].proof=suite_.sign_member(ring,witnesses[i],t.inputs[i],msg,rng);OPENSSL_cleanse(rng.data(),rng.size());}
+    Amount public_out=fee;for(const auto& e:exits)public_out+=e.amount;
+    auto rng=new_root();t.value_proof=suite_.prove_values(refreshed,t.coins,0,public_out,openings,msg,rng);OPENSSL_cleanse(rng.data(),rng.size());return t;
+}
 std::vector<Received> scan_view(const Suite& s,const View& v,const std::vector<Issued>& book,const std::vector<Coin>& coins){
     need(book.size()<=65536&&coins.size()<=65536&&v.suite==s.seed(),"scan bound");
     std::map<Coeffs,const Issued*> index;for(const auto& a:book)need(index.emplace(a.address.key,&a).second,"duplicate issued key");
