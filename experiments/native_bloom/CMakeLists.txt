@@ -94,3 +94,8 @@ add_executable(sparkpq_bloom_message_state message_state_bench.cpp)
 target_link_libraries(sparkpq_bloom_message_state PRIVATE sparkpq_bloom_experiment)
 add_test(NAME sparkpq_bloom_message_state_smoke COMMAND sparkpq_bloom_message_state 0 1 1)
 set_tests_properties(sparkpq_bloom_message_state_smoke PROPERTIES TIMEOUT 600)
+
+add_executable(sparkpq_bloom_public_coin_gate public_coin_gate_bench.cpp)
+target_link_libraries(sparkpq_bloom_public_coin_gate PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_public_coin_gate_smoke COMMAND sparkpq_bloom_public_coin_gate 0 1 1)
+set_tests_properties(sparkpq_bloom_public_coin_gate_smoke PROPERTIES TIMEOUT 600)

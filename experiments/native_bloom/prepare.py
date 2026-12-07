@@ -690,3 +690,29 @@ s=s.replace("const Rows rw{k};","const Rows rw{k,P.gate_states_lab};")
 assert s.count("(void)br.polys(1+NY);")==3
 s=s.replace("(void)br.polys(1+NY);","(void)br.polys(1+NY+p.gate_states_lab);")
 p.write_text(s)
+
+# Membership-bound public-coin input and full ring product. Research only.
+edit("include/bloom/lrs.h",[
+    ("    std::vector<BranchGateLab> branch_gates_lab{};",
+     "    std::vector<BranchGateLab> branch_gates_lab{};\n    std::vector<std::pair<size_t,size_t>> member_state_rows_lab{};")
+])
+edit("src/lrs.cpp",[
+    ("        const std::vector<NttPoly> X1 = to_ntt(x1), XM = to_ntt(xm), As = to_ntt(matvec(pp.Ah, P.n, m, x1.data()));",
+     """        const std::vector<NttPoly> X1=to_ntt(x1), XM=to_ntt(xm);
+        auto member=matvec(pp.Ah,P.n,m,x1.data());
+        for(const auto& [row,j]:pp.member_state_rows_lab){
+            if(row>=P.n||j>=P.gate_states_lab)throw std::invalid_argument("membership state row");
+            add_to(member[row],xm[rows.state(j)]);
+        }
+        const auto As=to_ntt(member);"""),
+    ("            if(g.selector>=m)throw std::invalid_argument(\"gate selector\");",
+     """            if(g.selector>=m&&g.selector-m>=P.gate_states_lab)throw std::invalid_argument("gate factor");
+            const auto& factor=g.selector<m?x1[g.selector]:xm[rows.state(g.selector-m)];"""),
+    ("auto v=poly_add(poly_mul(x1[g.selector],eval(g.delta)),",
+     "auto v=poly_add(poly_mul(factor,eval(g.delta)),"),
+    ("        tr.absorb(90, ext);", """        if(!pp.member_state_rows_lab.empty()){
+            ext.push_back(0x4d);u64(pp.member_state_rows_lab.size());
+            for(const auto& [row,j]:pp.member_state_rows_lab){u64(row);u64(j);}
+        }
+        tr.absorb(90, ext);""")
+])

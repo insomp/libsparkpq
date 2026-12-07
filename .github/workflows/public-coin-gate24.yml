@@ -1,0 +1,44 @@
+name: BLOOM-U membership-bound public-coin product and rounding
+on:
+  push:
+    branches: [research/bloom-unified]
+    paths:
+      - 'experiments/native_bloom/public_coin_gate_bench.cpp'
+      - '.github/workflows/public-coin-gate24.yml'
+  workflow_dispatch:
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone https://github.com/reubenyap/bloom-lrs.git "$RUNNER_TEMP/bloom-lrs"
+      - run: sudo apt-get update && sudo apt-get install -y libboost-dev time
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$RUNNER_TEMP/bloom-lrs"
+      - run: cmake --build build --target sparkpq_bloom_public_coin_gate sparkpq_native_bloom_tests --parallel 2
+      - name: Native gate smoke and exact-ring benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          lscpu > results/cpu.txt
+          build/experiments/native_bloom/sparkpq_native_bloom_tests | tee results/regression.log
+          build/experiments/native_bloom/sparkpq_bloom_public_coin_gate 0 1 1 | tee results/smoke.csv
+          available=$(awk '/MemAvailable:/{print $2}' /proc/meminfo)
+          if (( available < 11*1024*1024 )); then
+            echo "Insufficient RAM for exact ring" | tee results/blocker.txt
+            exit 1
+          fi
+          if [[ -f /sys/fs/cgroup/memory.max ]]; then
+            limit=$(cat /sys/fs/cgroup/memory.max)
+            if [[ "$limit" != max ]] && (( limit < 11*1024*1024*1024 )); then
+              echo "Insufficient cgroup memory" | tee results/blocker.txt
+              exit 1
+            fi
+          fi
+          /usr/bin/time -v -o results/peak-rss.txt build/experiments/native_bloom/sparkpq_bloom_public_coin_gate 6 4 12 | tee results/exact.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bloom-u-public-coin-gate24-results
+          path: results/
