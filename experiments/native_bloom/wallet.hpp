@@ -26,6 +26,7 @@ PaymentNote pay(const Suite&,const Seed& chain,const Address&,Amount);
 class Wallet {
 public:
     Wallet(Root master,Seed chain,const Suite&);
+    ~Wallet();
     Issued address(uint64_t index) const;
     Contact contact() const;
     Bytes issue_invoice(const Bytes& request,uint64_t fresh_index)const;

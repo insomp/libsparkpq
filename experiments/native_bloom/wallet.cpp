@@ -1,6 +1,10 @@
 #include "wallet.hpp"
 #include <openssl/evp.h>
+#ifdef SPARKPQ_USE_OQS
+#include <oqs/oqs.h>
+#else
 #include <openssl/core_names.h>
+#endif
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
 #include <openssl/crypto.h>
@@ -15,8 +19,14 @@ namespace {
 constexpr size_t PK=1184, CT=1088, NONCE=12, AUTH=16, BODY=8+R*bloom::D/8;
 constexpr size_t KEY=2*bloom::D, ADDRESS=1+64+2*KEY+PK+32, NOTE=1+CT+NONCE+BODY+AUTH;
 using Wide=std::array<uint8_t,64>;
+#ifdef SPARKPQ_USE_OQS
+struct PKey { Bytes pk, sk; PKey()=default; PKey(PKey&&)=default; PKey(const PKey&)=delete;
+    ~PKey(){if(!sk.empty())OPENSSL_cleanse(sk.data(),sk.size());} };
+using Kem=std::unique_ptr<OQS_KEM,decltype(&OQS_KEM_free)>;
+#else
 using PKey=std::unique_ptr<EVP_PKEY,decltype(&EVP_PKEY_free)>;
 using PCtx=std::unique_ptr<EVP_PKEY_CTX,decltype(&EVP_PKEY_CTX_free)>;
+#endif
 using CCtx=std::unique_ptr<EVP_CIPHER_CTX,decltype(&EVP_CIPHER_CTX_free)>;
 void need(bool yes,const char* why){if(!yes)throw std::runtime_error(why);}
 void append(Bytes& b,std::span<const uint8_t> s){b.insert(b.end(),s.begin(),s.end());}
@@ -32,6 +42,26 @@ Wide derive(std::span<const uint8_t> key,std::string_view label,const Seed& chai
 Root derive32(std::span<const uint8_t> key,std::string_view label,const Seed& chain,const Seed& suite,uint64_t i){
     auto w=derive(key,label,chain,suite,i);Root out{};std::copy_n(w.begin(),32,out.begin());OPENSSL_cleanse(w.data(),w.size());return out;
 }
+#ifdef SPARKPQ_USE_OQS
+Kem kem(){Kem k(OQS_KEM_new(OQS_KEM_alg_ml_kem_768),OQS_KEM_free);
+    need(bool(k)&&k->length_public_key==PK&&k->length_secret_key==2400&&k->length_ciphertext==CT&&
+         k->length_shared_secret==32&&k->length_keypair_seed==64&&k->length_encaps_seed==32,"ML-KEM suite");return k;}
+PKey key_import(std::span<const uint8_t> material,bool secret){
+    PKey p;auto k=kem();
+    if(secret){need(material.size()==64,"KEM seed size");p.pk.resize(PK);p.sk.resize(2400);
+        need(OQS_KEM_keypair_derand(k.get(),p.pk.data(),p.sk.data(),material.data())==OQS_SUCCESS,"ML-KEM derive");}
+    else{need(material.size()==PK,"KEM key size");p.pk.assign(material.begin(),material.end());
+         // FIPS 203 modulus check for the 768 coefficients encoded in 12 bits.
+         for(size_t i=0;i<1152;i+=3){auto a=unsigned(p.pk[i])|((unsigned(p.pk[i+1])&15)<<8);
+            auto b=(unsigned(p.pk[i+1])>>4)|(unsigned(p.pk[i+2])<<4);need(a<3329&&b<3329,"noncanonical KEM key");}}
+    return p;
+}
+Bytes pub(const PKey& k){return k.pk;}
+bool decaps(const PKey& key,std::span<const uint8_t> ct,Root& ss){auto k=kem();return key.sk.size()==2400&&ct.size()==CT&&OQS_KEM_decaps(k.get(),ss.data(),ct.data(),key.sk.data())==OQS_SUCCESS;}
+void encaps(const PKey& key,Bytes& ct,Root& ss){
+    auto k=kem();Root rnd{};random(rnd);auto status=OQS_KEM_encaps_derand(k.get(),ct.data(),ss.data(),key.pk.data(),rnd.data());OPENSSL_cleanse(rnd.data(),rnd.size());need(status==OQS_SUCCESS,"ML-KEM encapsulation");
+}
+#else
 PKey key_import(std::span<const uint8_t> material,bool secret){
     PCtx ctx(EVP_PKEY_CTX_new_from_name(nullptr,"ML-KEM-768",nullptr),EVP_PKEY_CTX_free);
     need(bool(ctx)&&EVP_PKEY_fromdata_init(ctx.get())==1,"ML-KEM unavailable");
@@ -40,6 +70,15 @@ PKey key_import(std::span<const uint8_t> material,bool secret){
     return PKey(p,EVP_PKEY_free);
 }
 Bytes pub(const PKey& k){Bytes a(PK);size_t n=a.size();need(EVP_PKEY_get_raw_public_key(k.get(),a.data(),&n)==1&&n==PK,"ML-KEM public export");return a;}
+bool decaps(const PKey& key,std::span<const uint8_t> ct,Root& ss){
+    PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,key.get(),nullptr),EVP_PKEY_CTX_free);size_t n=ss.size();
+    return bool(ctx)&&EVP_PKEY_decapsulate_init(ctx.get(),nullptr)==1&&EVP_PKEY_decapsulate(ctx.get(),ss.data(),&n,ct.data(),ct.size())==1&&n==ss.size();
+}
+void encaps(const PKey& key,Bytes& ct,Root& ss){
+    PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,key.get(),nullptr),EVP_PKEY_CTX_free);size_t n=ct.size(),l=ss.size();
+    need(bool(ctx)&&EVP_PKEY_encapsulate_init(ctx.get(),nullptr)==1&&EVP_PKEY_encapsulate(ctx.get(),ct.data(),&n,ss.data(),&l)==1&&n==CT&&l==ss.size(),"ML-KEM encapsulation");
+}
+#endif
 PKey view_key(const View& v,uint64_t index){
     auto d=derive(v.root,"kem-seed",v.chain,v.suite,index);
     try{auto p=key_import(d,true);OPENSSL_cleanse(d.data(),d.size());return p;}catch(...){OPENSSL_cleanse(d.data(),d.size());throw;}
@@ -52,7 +91,7 @@ Root aead_key(std::span<const uint8_t> ss,const Seed& chain,const Seed& suite){r
 Bytes encrypt(const Root& key,std::span<const uint8_t> nonce,std::span<const uint8_t> ad,std::span<const uint8_t> plain){
     CCtx ctx(EVP_CIPHER_CTX_new(),EVP_CIPHER_CTX_free);int n=0,m=0;
     Bytes out(plain.size()+AUTH);
-    need(bool(ctx)&&EVP_EncryptInit_ex2(ctx.get(),EVP_aes_256_gcm(),key.data(),nonce.data(),nullptr)==1&&
+    need(bool(ctx)&&EVP_EncryptInit_ex(ctx.get(),EVP_aes_256_gcm(),nullptr,key.data(),nonce.data())==1&&
       EVP_EncryptUpdate(ctx.get(),nullptr,&n,ad.data(),int(ad.size()))==1&&
       EVP_EncryptUpdate(ctx.get(),out.data(),&n,plain.data(),int(plain.size()))==1&&
       EVP_EncryptFinal_ex(ctx.get(),out.data()+n,&m)==1&&size_t(n+m)==plain.size()&&
@@ -62,7 +101,7 @@ Bytes encrypt(const Root& key,std::span<const uint8_t> nonce,std::span<const uin
 std::optional<Bytes> decrypt(const Root& key,std::span<const uint8_t> nonce,std::span<const uint8_t> ad,std::span<const uint8_t> ct,size_t size=BODY){
     if(size>4096||ct.size()!=size+AUTH)return {};
     CCtx ctx(EVP_CIPHER_CTX_new(),EVP_CIPHER_CTX_free);Bytes p(size);int n=0,m=0;
-    bool ok=bool(ctx)&&EVP_DecryptInit_ex2(ctx.get(),EVP_aes_256_gcm(),key.data(),nonce.data(),nullptr)==1&&
+    bool ok=bool(ctx)&&EVP_DecryptInit_ex(ctx.get(),EVP_aes_256_gcm(),nullptr,key.data(),nonce.data())==1&&
       EVP_DecryptUpdate(ctx.get(),nullptr,&n,ad.data(),int(ad.size()))==1&&
       EVP_DecryptUpdate(ctx.get(),p.data(),&n,ct.data(),int(size))==1&&
       EVP_CIPHER_CTX_ctrl(ctx.get(),EVP_CTRL_AEAD_SET_TAG,AUTH,const_cast<uint8_t*>(ct.data()+size))==1&&
@@ -87,9 +126,7 @@ std::optional<Received> receive(const Suite& s,const View& v,const Issued& addre
     try{
         auto sk=view_key(v,address.index);if(pub(sk)!=address.address.kem_key)return {};
         auto kem=std::span<const uint8_t>(c.note).subspan(1,CT);
-        PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,sk.get(),nullptr),EVP_PKEY_CTX_free);
-        Root ss{};size_t n=ss.size();
-        if(!ctx||EVP_PKEY_decapsulate_init(ctx.get(),nullptr)!=1||EVP_PKEY_decapsulate(ctx.get(),ss.data(),&n,kem.data(),kem.size())!=1||n!=ss.size())return {};
+        Root ss{};if(!decaps(sk,kem,ss))return {};
         auto key=aead_key(ss,v.chain,v.suite);OPENSSL_cleanse(ss.data(),ss.size());
         auto p=decrypt(key,std::span<const uint8_t>(c.note).subspan(1+CT,NONCE),aad(v.chain,v.suite,c,kem),std::span<const uint8_t>(c.note).subspan(1+CT+NONCE));
         OPENSSL_cleanse(key.data(),key.size());if(!p)return {};
@@ -122,9 +159,7 @@ Contact decode_contact(const Bytes& b){
 }
 Request request_invoice(const Contact& c,Amount amount){
     (void)encode_contact(c);need(amount>0&&amount<=MAX_AMOUNT,"amount");
-    auto pk=key_import(c.kem_key,false);PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,pk.get(),nullptr),EVP_PKEY_CTX_free);
-    Bytes kem(CT);Root ss{};size_t n=kem.size(),l=ss.size();
-    need(bool(ctx)&&EVP_PKEY_encapsulate_init(ctx.get(),nullptr)==1&&EVP_PKEY_encapsulate(ctx.get(),kem.data(),&n,ss.data(),&l)==1&&n==CT&&l==ss.size(),"encapsulate contact");
+    auto pk=key_import(c.kem_key,false);Bytes kem(CT);Root ss{};encaps(pk,kem,ss);
     auto key=derive32(ss,"request-key",c.chain,c.suite,0);auto reply=derive32(ss,"reply-key",c.chain,c.suite,0);OPENSSL_cleanse(ss.data(),ss.size());
     std::array<uint8_t,NONCE> nonce{};random(nonce);Bytes p;integer(p,amount,8);
     auto sealed=encrypt(key,nonce,contact_ad(c.chain,c.suite,kem),p);OPENSSL_cleanse(key.data(),key.size());
@@ -133,8 +168,8 @@ Request request_invoice(const Contact& c,Amount amount){
 Contact Wallet::contact()const{auto k=contact_key(view());return {chain_,suite_.seed(),pub(k)};}
 Bytes Wallet::issue_invoice(const Bytes& wire,uint64_t fresh_index)const{
     need(wire.size()==REQUEST_SIZE&&wire[0]==1,"request encoding");
-    auto sk=contact_key(view());auto kem=std::span<const uint8_t>(wire).subspan(1,CT);PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,sk.get(),nullptr),EVP_PKEY_CTX_free);
-    Root ss{};size_t n=ss.size();need(bool(ctx)&&EVP_PKEY_decapsulate_init(ctx.get(),nullptr)==1&&EVP_PKEY_decapsulate(ctx.get(),ss.data(),&n,kem.data(),kem.size())==1&&n==ss.size(),"request decapsulation");
+    auto sk=contact_key(view());auto kem=std::span<const uint8_t>(wire).subspan(1,CT);
+    Root ss{};need(decaps(sk,kem,ss),"request decapsulation");
     auto key=derive32(ss,"request-key",chain_,suite_.seed(),0);auto reply=derive32(ss,"reply-key",chain_,suite_.seed(),0);OPENSSL_cleanse(ss.data(),ss.size());
     auto p=decrypt(key,std::span<const uint8_t>(wire).subspan(1+CT,NONCE),contact_ad(chain_,suite_.seed(),kem),std::span<const uint8_t>(wire).subspan(1+CT+NONCE),8);
     OPENSSL_cleanse(key.data(),key.size());need(bool(p),"request authentication");auto amount=read(*p);need(amount>0&&amount<=MAX_AMOUNT,"request amount");
@@ -166,6 +201,7 @@ Wallet::Wallet(Root master,Seed chain,const Suite& suite):suite_(suite),chain_(c
     spending_=derive32(master,"spend-root",chain_,suite_.seed(),0);
     viewing_=derive32(master,"view-root",chain_,suite_.seed(),0);OPENSSL_cleanse(master.data(),master.size());
 }
+Wallet::~Wallet(){OPENSSL_cleanse(spending_.data(),spending_.size());OPENSSL_cleanse(viewing_.data(),viewing_.size());}
 View Wallet::view()const{return {viewing_,chain_,suite_.seed()};}
 Issued Wallet::address(uint64_t i)const{
     auto seed=derive32(spending_,"coin-key",chain_,suite_.seed(),i);
@@ -177,9 +213,7 @@ PaymentNote pay(const Suite& s,const Seed& chain,const Address& a,Amount amount)
     need(address_shape(a)&&a.chain==chain&&a.suite==s.seed(),"wrong address domain");
     auto rnd=new_root();auto o=s.blind(amount,rnd);OPENSSL_cleanse(rnd.data(),rnd.size());
     Coin c{a.key,s.commit(o),{}};auto pk=key_import(a.kem_key,false);
-    PCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr,pk.get(),nullptr),EVP_PKEY_CTX_free);
-    Bytes kem(CT);Root ss{};size_t n=kem.size(),l=ss.size();
-    need(bool(ctx)&&EVP_PKEY_encapsulate_init(ctx.get(),nullptr)==1&&EVP_PKEY_encapsulate(ctx.get(),kem.data(),&n,ss.data(),&l)==1&&n==CT&&l==ss.size(),"encapsulate");
+    Bytes kem(CT);Root ss{};encaps(pk,kem,ss);
     Root key=aead_key(ss,chain,s.seed());OPENSSL_cleanse(ss.data(),ss.size());std::array<uint8_t,NONCE> nonce{};random(nonce);
     auto p=opening_bytes(o);auto sealed=encrypt(key,nonce,aad(chain,s.seed(),c,kem),p);OPENSSL_cleanse(key.data(),key.size());OPENSSL_cleanse(p.data(),p.size());
     c.note={1};append(c.note,kem);append(c.note,nonce);append(c.note,sealed);need(s.valid_coin(c),"output");return {std::move(c),std::move(o)};
