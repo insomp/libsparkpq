@@ -1,0 +1,69 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb,booktabs,microtype}
+\usepackage[hidelinks]{hyperref}
+\begin{document}
+\title{Joint Lattice Proofs for Confidential Assets and Threshold Authorization in Spark PQ}
+\author{\IEEEauthorblockN{Poramin Insom}\IEEEauthorblockA{Firo\\Research discussion draft, 8 December 2026}}
+\maketitle
+\begin{abstract}
+We evaluate a joint binary-witness lattice argument for four independently blinded commitments, two private asset assignments, exact integer conservation and knowledge of two of three public-key preimages. The native BLOOM backend accepts three signing-subset fixtures and rejects insufficient-key and cross-asset conservation controls. The native proof median is 39,150 bytes. A hinted backend reduces it to 35,587 bytes. A Firo RPC verifies public proofs in isolated regtest. This experiment establishes the component's cost; distributed signing, funded payment membership, arbitrary asset issuance, and a concrete 128-bit post-quantum security bound remain open.
+\end{abstract}
+\section{Motivation and prior evidence}
+Spark provides reusable offline addresses, delegated visibility, private membership and value transfer~\cite{spark}. Its companion Spats construction binds asset identifiers and serials into commitments~\cite{spats}. A post-quantum successor should support both and threshold authorization in a common eligible coin set.
+An earlier packed rank-eight Module-LWR experiment at $2^{24}$ positions measured a median one-input proof and tag of 32,613 B with an 8 GiB resident ring~\cite{packed}. That ring included 64 funded notes and synthetic filler. Public verification took a median of 1.111 s. Two masked response vectors used 22,269 B, leaving a 10,133 B replacement budget for these vectors at the 20 KiB target if other fields stay fixed.
+The new laboratory uses a fixed two-input/two-output balance case and a public three-key roster. BLOOM's native binary relation~\cite{bloom} constrains every witness coefficient to be binary.
+\section{Joint statement}
+Let $p=65,437$ and $R_p=\mathbb Z_p[X]/(X^{64}+1)$. Coin $i$ has a binary asset indicator $a_i$ and two 64-bit amount vectors $d_{i0},d_{i1}$. The experimental commitment is
+\[
+ C_i=G_0d_{i0}+G_1d_{i1}+G_a a_i+
+       \sum_{j=1}^{24}H_j r_{ij}\pmod p.
+\]
+The independent blinding polynomials $r_{ij}$ are binary. The linear equations
+\[
+ d_{i0,k}+s_{i0,k}+a_i=1,\qquad
+ d_{i1,k}+s_{i1,k}=a_i
+\]
+with binary slack ensure that only the selected asset can have a nonzero amount. The remaining indicator coefficients are constrained to zero. Each note has 29 binary witness polynomials.
+For each asset $a$, enforce eight radix-256 equations
+\[
+ c_{a,j}+\sum_{i<2}D_{ia,j}-\sum_{i\ge2}D_{ia,j}
+       -f_{a,j}=256c_{a,j+1},
+\]
+where $D$ is recombined from the constrained amount bits. The public fee applies to asset zero. Both endpoint carries are zero. Interior carries use three bits in the range $[-4,3]$. Each integer residual has absolute value less than $p$. Weighting the eight rows by powers of 256 cancels the carries and enforces integer conservation. Forty-two carry bits share one polynomial. The experiment uses the full unsigned 64-bit amount domain. Monetary-policy limits require additional constraints.
+\subsection{Authorization relation}
+Three independently generated set-I public keys $P_i$ use a common two-row matrix $A$. Each has 16 witness polynomials. Selection bits $e_i$ satisfy
+\[
+   e_0+e_1+e_2=2,\qquad A x_i=e_iP_i.
+\]
+The verifier enforces these equations coefficientwise. The public context, roster and commitments enter the proof transcript. A single fixture process assembles the selected secrets. A distributed protocol must avoid reconstructing them and bind the policy to each owned funded input.
+\begin{table}[t]
+\caption{Measured standalone three-case medians. The 1,324 B public statement is separate.}
+\label{results}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Mode & Proof (B) & Prove (ms) & Verify (ms)\\
+\midrule
+Native & 39,150 & 310.7 & 244.8\\
+Hinted & 35,587 & 201.7 & 133.0\\
+Firo RPC & 39,150 & --- & 291.5\\
+\bottomrule
+\end{tabular}
+\end{table}
+\section{Implementation and results}
+The custom relation uses 166 binary witness polynomials. The native engine operates over a 64-column ring with 64 copies of the same four-commitment tuple. The public statement comprises a four-byte marker, 32-byte context, eight-byte fee, four 128-byte commitments and three 256-byte keys. No payment tags, encrypted notes or funded membership are included.
+The libsparkpq tool proves all three signer pairs. Cases include a two-asset transfer, zero change and an exact sum exceeding 64 bits. The verifier rejects deficient authorization and a cross-asset value substitution preserving aggregate conservation. Changed context, fee, commitment and truncated proofs are rejected through the Firo \texttt{pqverifyjointlab} RPC. This RPC checks the library proof in isolated regtest without changing ledger state.
+Table~\ref{results} reports three independently randomized samples per backend on Linux, Intel Xeon Platinum 8573C, GCC 14.2, Release. The hinted backend is pinned at \texttt{8c5885de51ee}. Times include public setup, and RPC latency includes CLI startup. Native frame lengths range from 39,138 to 39,158 B; hinted frames range from 35,586 to 35,631 B. The hinted median is 9.1\% smaller. It exceeds 20 KiB by 15,107 B before payment membership and tags.
+\section{Composition and evaluation}
+\textbf{Same-index composition.} Each consumed coin needs its own hidden selector linking the eligible record, ownership policy, amount and asset opening, and a unique spend tag. Each output must bind a recoverable envelope. A joint proof should share wallet authorization where appropriate, aggregate all output range and balance equations, and bind authorization to the full transaction and anchor. Publishing the public roster, as in this laboratory, creates a distinguishable transaction shape.
+\textbf{Distributed signing.} Threshold Raccoon demonstrates distributed lattice signatures~\cite{raccoon}. Its key and witness representations differ from BLOOM's. A candidate needs distributed BLOOM proving with independently held shares, or a proof connecting a threshold authorization signature to the hidden ownership key. Secure key generation, malicious-party resistance, signer privacy and transcript binding require their own analyses.
+\textbf{Asset extensibility.} Two fixed classes are an arithmetic control. General assets require canonical identifiers, conservation by asset, authorized issuance and burns, and unique serials for NFTs. Asset IDs and ownership policies must be bound to the admitted coin and recovered by the recipient. The public fee and transparent exits require explicit accounting.
+\textbf{Evaluation.} First measure complete funded two-input/two-output proofs including independent hidden member positions, all tags and recipient envelopes. Exercise private and public outputs, change, viewing and recovery. Test separate-device 2-of-3 signing with an unauthorized signer unable to spend alone. Extend to multiple issued assets and serials. Then benchmark full sets of $2^{24}$ or larger, including all tags and public data. A security analysis must cover binding, extraction, anonymity and quantum Fiat--Shamir composition. A 20 KiB complete payment proof, a 200 ms full-set verifier and a concrete 128-bit post-quantum bound remain research goals.
+\begin{thebibliography}{5}\footnotesize
+\bibitem{spark} A. Jivanyan and A. Feickert, Lelantus Spark: Secure and flexible private transactions, ePrint 2021/1173. \url{https://eprint.iacr.org/2021/1173}.
+\bibitem{spats} A. Feickert and A. Jivanyan, Spats: Confidential assets and non-fungible tokens, ePrint 2022/288, rev. 2024. \url{https://eprint.iacr.org/2022/288}.
+\bibitem{packed} P. Insom, Packed payment proof-size comparison, public benchmark, 2026. \href{https://github.com/insomp/libsparkpq/actions/runs/47921221424}{Run 47921221424}.
+\bibitem{bloom} V. Lyubashevsky and N. K. Nguyen, BLOOM: Bimodal lattice one-out-of-many proofs and applications, ePrint 2022/1307. \url{https://eprint.iacr.org/2022/1307}.
+\bibitem{raccoon} R. del Pino et al., Threshold Raccoon: Practical threshold signatures from standard lattice assumptions, ePrint 2024/184. \url{https://eprint.iacr.org/2024/184}.
+\end{thebibliography}
+\end{document}

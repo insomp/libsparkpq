@@ -1,0 +1,32 @@
+name: Joint asset and authorization lab
+on:
+  push:
+    branches: [research/joint-assets-threshold]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libboost-dev
+      - name: Fetch reviewed BLOOM sources
+        run: |
+          git init --object-format=sha256 bloom-lrs
+          git -C bloom-lrs remote add origin https://github.com/reubenyap/bloom-lrs.git
+          git -C bloom-lrs fetch --depth=1 origin dc348a1d8eacd739b6afbba37bd535acd6138988aba8d5c23d03d01aaa0073d5
+          git -C bloom-lrs checkout --detach FETCH_HEAD
+          python3 experiments/native_bloom/prepare.py bloom-lrs --check
+      - name: Build and test
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$PWD/bloom-lrs"
+          cmake --build build --target sparkpq_joint_asset_lab_tool --parallel 2
+          mkdir results
+          set -o pipefail
+          build/experiments/native_bloom/sparkpq_joint_asset_lab_tool results/public | tee results/benchmark.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: joint-asset-lab
+          path: results

@@ -71,3 +71,11 @@ target_link_libraries(sparkpq_bloom_carrier_tool PRIVATE sparkpq_bloom_experimen
 add_executable(sparkpq_bloom_carrier_tests carrier_test.cpp)
 target_link_libraries(sparkpq_bloom_carrier_tests PRIVATE sparkpq_bloom_experiment)
 add_test(NAME sparkpq_bloom_carrier_tests COMMAND sparkpq_bloom_carrier_tests)
+
+# Standalone joint asset/authorization constraint experiment.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(sparkpq_joint_asset_lab STATIC joint_asset_lab.cpp)
+    target_link_libraries(sparkpq_joint_asset_lab PUBLIC sparkpq_bloom_experiment)
+    add_executable(sparkpq_joint_asset_lab_tool joint_asset_lab_tool.cpp)
+    target_link_libraries(sparkpq_joint_asset_lab_tool PRIVATE sparkpq_joint_asset_lab)
+endif()

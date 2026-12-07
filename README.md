@@ -119,3 +119,7 @@ See [PQ_OPERATIONS.md](docs/PQ_OPERATIONS.md). The denomination pool has been re
 ## Shared-selector value proof experiment
 
 See [SHARED_SELECTOR.md](docs/SHARED_SELECTOR.md) and `experiments/linked_value/`. The independent proof reference implements the amount and selector-opening relation only; it is not another LRS and cannot authorize spending. The C++ model requires a selector-aware BLOOM verifier. Toy commitment parameters and experimental proof size are not suitable for deployment.
+
+### Joint assets and threshold-policy research
+
+See [the joint asset and authorization laboratory](docs/joint-asset-lab/README.md) for native and hinted proof measurements, public verifier tests, and the limitations of the current standalone component.

@@ -1,0 +1,4 @@
+subset,statement_bytes,proof_bytes,attempts,prove_ms,verify_ms
+0,1324,35587,1,201.721,133.03
+1,1324,35586,4,281.288,170.732
+2,1324,35631,1,176.729,127.765

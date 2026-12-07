@@ -1,0 +1,16 @@
+subset,case,valid,elapsed_ms
+0,valid,True,323.418
+0,different_context,False,262.906
+0,different_fee,False,341.787
+0,different_commitment,False,309.513
+0,truncated,False,211.302
+1,valid,True,291.474
+1,different_context,False,330.113
+1,different_fee,False,365.848
+1,different_commitment,False,267.622
+1,truncated,False,229.083
+2,valid,True,248.112
+2,different_context,False,344.485
+2,different_fee,False,264.54
+2,different_commitment,False,294.22
+2,truncated,False,195.751
