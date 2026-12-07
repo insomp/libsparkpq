@@ -597,3 +597,53 @@ std::vector<int64_t> ans_z1_get(BitReader& br,const Params& p){
     ("    auto z1=br.rice_vec(p.m1*D,exact_rice(p,1));const auto b1=br.pos-prefix;",
      "    auto z1=read_z1(br,p);const auto b1=br.pos-prefix;")
 ])
+
+# Native quadratic hidden-branch gate over R_p. Laboratory circuit component.
+# Signed scalar selector and ring-linear factors commute with the symmetric
+# polynomial challenge. This does NOT implement a complete PRF.
+edit("include/bloom/lrs.h",[
+    ("struct PublicParams {", """struct BranchGateLab {
+    size_t selector{};
+    std::vector<std::pair<size_t,Poly>> left,delta,out;
+    Poly public_value{};
+};
+struct PublicParams {"""),
+    ("    std::vector<NormGroupLab> norm_groups_lab{};", "    std::vector<NormGroupLab> norm_groups_lab{};\n    std::vector<BranchGateLab> branch_gates_lab{};")
+])
+edit("src/lrs.cpp",[
+    ("    std::vector<uint32_t> derived_gamma,norm_gamma_lab;", "    std::vector<uint32_t> derived_gamma,norm_gamma_lab;\n    std::vector<NttPoly> branch_gamma_lab;"),
+    ("            for(size_t i=0;i<pp.norm_groups_lab.size();++i)r.norm_gamma_lab.push_back(u());",
+     """            for(size_t i=0;i<pp.norm_groups_lab.size();++i)r.norm_gamma_lab.push_back(u());
+            for(size_t i=0;i<pp.branch_gates_lab.size();++i){
+                Poly a{};for(auto& v:a)v=mul_q(x.uniform_mod(bloom::P),Q2);
+                r.branch_gamma_lab.push_back(to_ntt(sigma(a)));
+            }"""),
+    ("        PolyVec psel(k + 1);", """        PolyVec branch_rel;
+        for(const auto& g:pp.branch_gates_lab){
+            if(g.selector>=m)throw std::invalid_argument("gate selector");
+            auto eval=[&](const auto& terms){Poly v{};for(const auto& [j,a]:terms){
+                if(j>=m)throw std::invalid_argument("gate witness index");add_to(v,poly_mul(a,x1[j]));
+            }return v;};
+            // At signed witness (b=+/-1), this is L0 + e*(L1-L0)
+            // - out - public. At masked response it is homogeneous of degree 2.
+            auto v=poly_add(poly_mul(x1[g.selector],eval(g.delta)),
+                poly_mul(b,poly_sub(poly_sub(eval(g.left),eval(g.out)),poly_mul(b,g.public_value))));
+            branch_rel.push_back(v);
+        }
+        PolyVec psel(k + 1);"""),
+    ("            for(size_t i=0;i<norm_rel.size();++i)add_to(q2,poly_scale(norm_rel[i],R_.norm_gamma_lab[i]));",
+     """            for(size_t i=0;i<norm_rel.size();++i)add_to(q2,poly_scale(norm_rel[i],R_.norm_gamma_lab[i]));
+            NttPoly branch_acc{};
+            for(size_t i=0;i<branch_rel.size();++i)ntt_mul_acc(branch_acc,R_.branch_gamma_lab[i],to_ntt(branch_rel[i]));
+            if(!branch_rel.empty())add_to(q2,from_ntt(branch_acc));"""),
+    ("        tr.absorb(90, ext);", """        if(!pp.branch_gates_lab.empty()){
+            ext.push_back(0x47);u64(pp.branch_gates_lab.size());
+            for(const auto& g:pp.branch_gates_lab){
+                u64(g.selector);put_polys(ext,PolyVec{g.public_value});
+                for(const auto* t:{&g.left,&g.delta,&g.out}){
+                    u64(t->size());for(const auto& [j,a]:*t){u64(j);put_polys(ext,PolyVec{a});}
+                }
+            }
+        }
+        tr.absorb(90, ext);""")
+])

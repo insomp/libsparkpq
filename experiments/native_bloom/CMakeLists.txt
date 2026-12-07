@@ -84,3 +84,8 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_executable(sparkpq_bloom_hidden_nullifier hidden_nullifier_bench.cpp hidden_nullifier.cpp)
 target_link_libraries(sparkpq_bloom_hidden_nullifier PRIVATE sparkpq_bloom_experiment OpenSSL::Crypto)
 endif()
+
+add_executable(sparkpq_bloom_branch_gate branch_gate_bench.cpp)
+target_link_libraries(sparkpq_bloom_branch_gate PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_branch_gate_smoke COMMAND sparkpq_bloom_branch_gate 0 1 1)
+set_tests_properties(sparkpq_bloom_branch_gate_smoke PROPERTIES TIMEOUT 600)
