@@ -647,3 +647,46 @@ edit("src/lrs.cpp",[
         }
         tr.absorb(90, ext);""")
 ])
+
+# Arbitrary ring intermediate states in BDLOP message rows. They are not
+# short witnesses and must not be used as selectors or amount range bits.
+edit("include/bloom/lrs.h",[
+    ("    uint64_t witness_norm2_lab=0;", "    uint64_t witness_norm2_lab=0;\n    size_t gate_states_lab=0;"),
+    ("SignStats* stats = nullptr);","SignStats* stats = nullptr, const PolyVec* gate_states = nullptr);")
+])
+edit("src/lrs.cpp",[
+    ("    std::size_t k;\n    std::size_t sign()", "    std::size_t k, states=0;\n    std::size_t sign()"),
+    ("    std::size_t msg() const { return 1 + k + NY + NG; }",
+     "    std::size_t state(size_t j) const { return 1+k+NY+NG+j; }\n    std::size_t msg() const { return 1 + k + NY + NG + states; }"),
+    ("rows{pp_.prm.k}", "rows{pp_.prm.k,pp_.prm.gate_states_lab}"),
+    ("Rows{prm.k}.total()", "Rows{prm.k,prm.gate_states_lab}.total()"),
+    ("const Seed& rnd, SignStats* stats) {","const Seed& rnd, SignStats* stats,const PolyVec* gate_states) {"),
+    ("    Shake128 rng = xof(rnd, \"sign\");", """    if(P.gate_states_lab>64|| (P.gate_states_lab&&(!pp.experimental||!gate_states||gate_states->size()!=P.gate_states_lab))||
+       (!P.gate_states_lab&&gate_states&&!gate_states->empty()))throw std::invalid_argument("gate state shape");
+    if(gate_states)for(const auto& a:*gate_states)for(auto v:a)if(v>=bloom::P)throw std::invalid_argument("gate state representative");
+    Shake128 rng = xof(rnd, "sign");"""),
+    ("        xm[rw.sign()] = const_poly(b);", """        xm[rw.sign()] = const_poly(b);
+        for(size_t j=0;j<P.gate_states_lab;++j)xm[rw.state(j)]=poly_scale(gate_states->at(j),b);"""),
+    ("        tr.absorb(11, tb_ty);", """        for(size_t j=0;j<P.gate_states_lab;++j)tb_ty.push_back(poly_add(Bs2[rw.state(j)],xm[rw.state(j)]));
+        tr.absorb(11, tb_ty);"""),
+    ("    const PolyVec tb_ty=br.polys(1+NY);", """    if(P.gate_states_lab>64|| (P.gate_states_lab&&!pp.experimental))return false;
+    const PolyVec tb_ty=br.polys(1+NY+P.gate_states_lab);"""),
+    ("    for (std::size_t t = 0; t < NY; t++) zm[rw.y(t)] = open(rw.y(t), tb_ty[1 + t]);",
+     """    for (std::size_t t = 0; t < NY; t++) zm[rw.y(t)] = open(rw.y(t), tb_ty[1 + t]);
+    for(size_t j=0;j<P.gate_states_lab;++j)zm[rw.state(j)]=open(rw.state(j),tb_ty[1+NY+j]);"""),
+    ("                if(j>=m)throw std::invalid_argument(\"gate witness index\");add_to(v,poly_mul(a,x1[j]));",
+     """                if(j<m)add_to(v,poly_mul(a,x1[j]));
+                else if(j-m<P.gate_states_lab)add_to(v,poly_mul(a,xm[rows.state(j-m)]));
+                else throw std::invalid_argument("gate witness index");"""),
+    ("        tr.absorb(90, ext);", """        if(P.gate_states_lab){ext.push_back(0x53);u64(P.gate_states_lab);}
+        tr.absorb(90, ext);""")
+])
+# Both sign and verify construct the same extended row layout; both hinted
+# parsers and the generic codec preserve the added commitment bytes.
+p=dest/"src/lrs.cpp"
+s=p.read_text()
+assert s.count("const Rows rw{k};")==2
+s=s.replace("const Rows rw{k};","const Rows rw{k,P.gate_states_lab};")
+assert s.count("(void)br.polys(1+NY);")==3
+s=s.replace("(void)br.polys(1+NY);","(void)br.polys(1+NY+p.gate_states_lab);")
+p.write_text(s)

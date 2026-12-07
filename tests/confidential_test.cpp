@@ -1,3 +1,4 @@
+#include <string>
 #include <sparkpq/confidential.hpp>
 #include <algorithm>
 #include <iostream>
