@@ -1,0 +1,32 @@
+name: Unified BLOOM research benchmark
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get pinned BLOOM source (manifest verified by CMake)
+        run: |
+          git clone https://github.com/reubenyap/bloom-lrs.git "$RUNNER_TEMP/bloom-lrs"
+          python3 experiments/native_bloom/prepare.py "$RUNNER_TEMP/bloom-lrs" --check
+      - run: sudo apt-get update && sudo apt-get install -y libboost-dev
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_TESTS=ON -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$RUNNER_TEMP/bloom-lrs"
+      - run: cmake --build build --parallel 2
+      - name: Run and record native comparison
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p results
+          lscpu > results/cpu.txt
+          c++ --version > results/compiler.txt
+          for depth in 0 1 2; do
+            for repetition in 1 2 3; do
+              build/experiments/native_bloom/sparkpq_bloom_unified_bench "$depth" | tee "results/depth-${depth}-run-${repetition}.csv"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unified-bloom-results
+          path: results/

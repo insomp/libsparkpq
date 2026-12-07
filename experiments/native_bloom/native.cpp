@@ -58,7 +58,7 @@ struct ValueRelation {
 // implies the exact coefficient equality. No modular balance shortcut.
 ValueRelation value_relation(const Seed& seed,const PolyVec& H,const Poly& G,
                              const std::vector<Poly>& ins,const std::vector<Coin>& outs,
-                             Amount public_in,Amount public_out,const std::vector<Opening>* openings){
+                             Amount public_in,Amount public_out,const std::vector<Opening>* openings,bool hidden_first=false){
     require(ins.size()<=MAX_ITEMS&&outs.size()<=MAX_ITEMS&&(!ins.empty()||!outs.empty()),"value counts");
     require(public_in<=MAX_AMOUNT&&public_out<=MAX_AMOUNT,"public amount bounds");
     const std::size_t count=ins.size()+outs.size(), stride=R+3, carry=count*stride;
@@ -76,7 +76,7 @@ ValueRelation value_relation(const Seed& seed,const PolyVec& H,const Poly& G,
         const auto& C=i<ins.size()?ins[i]:outs[i-ins.size()].commitment;
         require(canonical(C),"commitment encoding");const auto pos=i*stride;
         // C = G*w + sum H_j*r_j, w = amount-1.
-        for(std::size_t j=0;j<D;++j){LinearConstraint e;convolution(e,G,pos,j);for(std::size_t h=0;h<R;++h)convolution(e,H[h],pos+1+h,j);equation(std::move(e),C[j]);}
+        if(!(hidden_first&&i==0))for(std::size_t j=0;j<D;++j){LinearConstraint e;convolution(e,G,pos,j);for(std::size_t h=0;h<R;++h)convolution(e,H[h],pos+1+h,j);equation(std::move(e),C[j]);}
         // w + slack = MAX_AMOUNT-1 using unsigned binary carries.
         for(std::size_t j=0;j<D;++j){LinearConstraint e;term(e,pos,j,1);term(e,pos+R+1,j,1);
             if(j)term(e,pos+R+2,j,1);
@@ -218,6 +218,64 @@ bool Suite::verify_member(const std::vector<Coin>& coins,const Input& in,const B
     try{if(!residues(in.tag,2*bloom::D)||in.proof.empty()||in.proof.size()>MAX_PROOF)return false;
         auto k=depth(coins.size());auto pp=member_params(k);auto ring=member_ring(coins,in.refreshed,k);
         return bloom::verify(pp,ring,bloom::ring_digest(ring),msg,{in.tag,in.proof});
+    }catch(...){return false;}
+}
+// A single recursive selector binds the input key AND old commitment.
+ // All ranges and conservation equations use the very same signed binary witness.
+ // No refreshed commitment or separate value proof. The linear tag is deliberately
+ // retained only for measuring this optimization. Never activate this suite.
+bloom::PublicParams Suite::unified_params(unsigned k,const std::vector<Coin>& outputs,Amount public_out)const{
+    require(outputs.size()<=1&&public_out<=MAX_AMOUNT&&(!outputs.empty()||public_out>0),"unified shape");
+    for(const auto& c:outputs)require(valid_coin(c),"unified output");
+    auto v=value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,nullptr,true);
+    const auto key=key_columns(), m=key+v.pp.prm.m;
+    auto pp=setup(custom(k,4,2,m),seed_);pp.experimental=true;
+    pp.A.assign(4*m,bloom::Poly{});pp.B.assign(2*m,bloom::Poly{});
+    for(std::size_t row=0;row<2;++row)for(std::size_t j=0;j<key;++j){
+        set(pp.A,m,row,j,base_.A[row*key+j]);set(pp.B,m,row,j,base_.B[row*key+j]);}
+    set(pp.A,m,2,key,G_);
+    for(std::size_t j=0;j<R;++j)set(pp.A,m,2,key+1+j,H_[j]);
+    // Row four is an all-zero padding row to preserve the tested ring layout.
+    pp.extra=std::move(v.pp.extra);
+    for(auto& e:pp.extra)for(auto& t:e.terms)t.first+=key*bloom::D;
+    rehash(pp);return pp;
+}
+bloom::Ring Suite::unified_ring(const std::vector<Coin>& coins)const{
+    return member_ring(coins,bloom::Poly{},depth(coins.size()));
+}
+Bytes Suite::unified_message(const std::vector<Coin>& ring,const std::vector<Coin>& outputs,
+        Amount public_out,const Coeffs& t,const Bytes& msg)const{
+    require(msg.size()<=65536&&residues(t,2*bloom::D),"unified message");
+    Bytes b=domain("FiroPQ/unified/linear-tag/lab/v1",seed_);
+    number(b,public_out);coeff_bytes(b,t);field(b,msg);number(b,outputs.size(),4);
+    for(const auto& c:outputs)put_coin(b,c);
+    Bytes encoded;number(encoded,ring.size(),4);for(const auto& c:ring)put_coin(encoded,c);
+    append(b,hash(encoded));return b;
+}
+Bytes Suite::prove_unified(const std::vector<Coin>& coins,std::size_t index,const Owned& input,
+        const std::vector<Coin>& outputs,const std::vector<Opening>& openings,
+        Amount public_out,const Coeffs& t,const Bytes& msg,const Seed& rnd)const{
+    require(index<coins.size()&&input.coin.key==coins[index].key&&
+      input.coin.commitment==coins[index].commitment&&input.coin.note==coins[index].note&&
+      public_key(input.secret)==input.coin.key&&tag(input.secret)==t&&
+      commit(input.opening)==input.coin.commitment&&openings.size()==outputs.size(),"unified input");
+    auto pp=unified_params(depth(coins.size()),outputs,public_out);auto ring=unified_ring(coins);
+    std::vector<Opening> all{input.opening};all.insert(all.end(),openings.begin(),openings.end());
+    auto v=value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,&all,true);
+    auto w=binary_polys(input.secret,key_columns());w.insert(w.end(),v.witness.begin(),v.witness.end());
+    for(std::size_t row=0;row<4;++row){auto p=eval(pp.A,w,row);
+        for(std::size_t j=0;j<bloom::D;++j)require(p[j]==ring.coeffs[index*ring.nd+row*bloom::D+j],"unified membership");}
+    const auto m=unified_message(coins,outputs,public_out,t,msg);
+    auto sig=bloom::sign(pp,ring,bloom::ring_digest(ring),index,flatten(w),m,rnd);
+    require(sig.tag==t&&!sig.proof.empty()&&sig.proof.size()<=MAX_PROOF,"unified proof shape");return sig.proof;
+}
+bool Suite::verify_unified(const std::vector<Coin>& coins,const std::vector<Coin>& outputs,
+        Amount public_out,const Coeffs& t,const Bytes& msg,const Bytes& proof)const{
+    try{
+        if(proof.empty()||proof.size()>MAX_PROOF||!residues(t,2*bloom::D))return false;
+        auto pp=unified_params(depth(coins.size()),outputs,public_out);auto ring=unified_ring(coins);
+        return bloom::verify(pp,ring,bloom::ring_digest(ring),
+          unified_message(coins,outputs,public_out,t,msg),{t,proof});
     }catch(...){return false;}
 }
 Bytes Suite::prove_values(const std::vector<bloom::Poly>& ins,const std::vector<Coin>& outs,Amount pi,Amount po,const std::vector<Opening>& o,const Bytes& msg,const Seed& rnd)const{

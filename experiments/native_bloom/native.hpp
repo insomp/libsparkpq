@@ -44,6 +44,13 @@ public:
     Coeffs tag(const bloom::SecretKey&) const;
     Bytes sign_member(const std::vector<Coin>&,const SpendWitness&,const Input&,const Bytes&,const Seed&) const;
     bool verify_member(const std::vector<Coin>&,const Input&,const Bytes&) const;
+    // Isolated one-input, at most one private output experiment. PUBLIC LINEAR TAG.
+    // Not accepted by LabPool or any node. No secure parameters or privacy claim.
+    Bytes prove_unified(const std::vector<Coin>& ring,std::size_t index,const Owned& input,
+                        const std::vector<Coin>& outputs,const std::vector<Opening>& output_openings,
+                        Amount public_out,const Coeffs& tag,const Bytes& message,const Seed& randomness)const;
+    bool verify_unified(const std::vector<Coin>& ring,const std::vector<Coin>& outputs,
+                        Amount public_out,const Coeffs& tag,const Bytes& message,const Bytes& proof)const;
     Bytes prove_values(const std::vector<bloom::Poly>& inputs,const std::vector<Coin>& outputs,
                        Amount public_in,Amount public_out,const std::vector<Opening>&,
                        const Bytes& message,const Seed&) const;
@@ -59,6 +66,10 @@ private:
     bloom::Poly G_;
     bloom::PublicParams member_params(unsigned k)const;
     bloom::Ring member_ring(const std::vector<Coin>&,const bloom::Poly&,unsigned k)const;
+    bloom::PublicParams unified_params(unsigned k,const std::vector<Coin>& outputs,Amount public_out)const;
+    bloom::Ring unified_ring(const std::vector<Coin>&)const;
+    Bytes unified_message(const std::vector<Coin>& ring,const std::vector<Coin>& outputs,
+                          Amount public_out,const Coeffs& tag,const Bytes& message)const;
 };
 using Operation=std::variant<MintPQ,SpendPQ>;
 struct Block {Seed id{},parent{}; uint64_t height{}; std::vector<Operation> ops;};

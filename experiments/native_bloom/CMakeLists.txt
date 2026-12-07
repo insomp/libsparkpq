@@ -49,3 +49,9 @@ add_executable(sparkpq_bloom_scale scale.cpp)
 target_link_libraries(sparkpq_bloom_scale PRIVATE sparkpq_bloom_experiment)
 add_executable(sparkpq_bloom_funding_probe funding_probe.cpp)
 target_link_libraries(sparkpq_bloom_funding_probe PRIVATE sparkpq_bloom_experiment)
+
+# Isolated research benchmark: does not alter LabPool validation or wire format.
+add_executable(sparkpq_bloom_unified_bench unified_bench.cpp)
+target_link_libraries(sparkpq_bloom_unified_bench PRIVATE sparkpq_bloom_experiment)
+add_test(NAME sparkpq_bloom_unified_bench COMMAND sparkpq_bloom_unified_bench 0)
+set_tests_properties(sparkpq_bloom_unified_bench PROPERTIES TIMEOUT 600)
