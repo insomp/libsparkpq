@@ -1,0 +1,8 @@
+case,public_B,proof_B,attempts,setup_ms,prove_pack_ms
+valid,524,26911,2,19.689,52.0399
+valid_max,524,26907,1,18.3295,50.2801
+valid_zero,524,26924,4,19.8251,114.825
+invalid_mod_p,524,26922,1,18.5416,50.4593
+invalid_carry,524,26912,2,19.827,79.3387
+invalid_commitment,524,26913,5,35.5156,74.5225
+invalid_wrap64,524,26924,3,18.9624,53.2878

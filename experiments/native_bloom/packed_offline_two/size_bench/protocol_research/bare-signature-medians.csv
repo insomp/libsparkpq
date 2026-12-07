@@ -1,0 +1,4 @@
+members,suite,trials,proof_bytes,tag_bytes,total_bytes,prove_ms,wire_pack_ms,wire_decode_ms,verify_ms,prove_and_pack_ms,decode_and_verify_ms
+16777216,upstream,3,22174,256,22430,4347.278,0.000,0.000,2215.340,4347.278,2215.340
+16777216,optimized_plain,3,22174,256,22430,2438.499,0.000,0.000,1869.608,2438.499,1869.608
+16777216,optimized_hinted,3,18958,256,19214,1985.759,0.788,1.907,2122.072,1986.547,2124.360

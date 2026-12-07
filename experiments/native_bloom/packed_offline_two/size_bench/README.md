@@ -24,3 +24,5 @@ The timings compare the tested implementation paths on one host. A four-proof sa
 The full-scale measurements include complete proof and tag sizes, response byte counts, and verifier timing for each spend. The response diagnostic recodes the same signed coefficients. The commitment experiment signs fresh proofs for each rounding depth and reports the effect on the permitted opening error.
 
 [Full-scale results](measurements/2p24/README.md) · [Commitment rounding experiment](hint_ablation/README.md) · [Response encoding experiment](response_entropy/README.md)
+
+[Research brief, Spark operation matrix and two-input balance experiment](protocol_research/README.md)

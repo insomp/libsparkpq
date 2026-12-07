@@ -1,0 +1,83 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb,booktabs,microtype}
+\usepackage[hidelinks]{hyperref}
+\begin{document}
+\title{Packed Lattice Proofs for a 20 KiB Firo Payment}
+\author{\IEEEauthorblockN{Poramin Insom}
+\IEEEauthorblockA{Firo\\Research discussion draft, 8 December 2026}}
+\maketitle
+\begin{abstract}
+A rank-eight lattice prototype stored $2^{24}$ candidate positions in 8 GiB of RAM. Two payers funded one offline address. Four authorizations exercised both spend orders. The adaptive proof and tag occupied 32,613 bytes at the median, including two response vectors with a median size of 22,269 bytes. We set out three research designs, their byte budgets, and tests for complete payment semantics and payer unlinkability. Only 64 notes were funded. A concrete 128-bit post-quantum bound remains open.
+\end{abstract}
+\section{The measured payment}
+Spark provides noninteractive reusable addresses and delegated viewing, with formal goals of balance, non-malleability and ledger indistinguishability~\cite{spark}. A post-quantum payment must preserve these properties.
+
+\textbf{Storage.} The earlier rank-eight profile stored three base and eight module-input polynomials of 64 coefficients each. At two bytes per coefficient this gives $11\cdot64\cdot2=1{,}408$ bytes per member, or 22 GiB at $2^{24}$. The new inputs are eight binary polynomials, packed coefficientwise at admission. Four rows require 512 bytes per member, or 8 GiB at $2^{24}$ and 16 GiB at $2^{25}$. Verification uses the prepared RAM ring and authenticated digest. Transcript hashing remains. Binary inputs require a separate hardness analysis.
+
+\textbf{Experiment.} Two independent payers sent encrypted notes of equal value to one offline address. A restored wallet opened both. From the same funding checkpoint, the recipient spent them in orders $A,B$ and $B,A$. Each spend had one private input and output and a fixed public fee. Wallet-free public replay accepted all four fresh authorizations, rejected tag reuse and detected altered statements~\cite{run}. The cover comprised 64 funded notes and 16,777,152 identifiable synthetic entries for measuring full-size work.
+
+\begin{table}[b]\caption{Matched proof payloads at $2^{24}$ positions. Each row covers four authorizations and includes its 64-byte public tag.}\label{sizes}
+\centering\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrr@{}}\toprule
+Relation and encoding & Min (B) & Median (B) & Max (B)\\\midrule
+Original &34,036&34,039.5&34,051\\
+Original, smaller encoding &33,670&33,679.5&33,693\\
+Bounded, smaller encoding &32,731&32,740.5&32,748\\
+Adaptive, smaller encoding &32,607&32,613&32,625\\\bottomrule
+\end{tabular}\end{table}
+
+\textbf{Size and time.} The smaller encoding compresses hints and reconstructs public fields. Both tags qualified for the shorter adaptive relation. The other branch passed a small-ring test. Table~\ref{sizes} excludes the 1,701-byte envelope and transaction framing. Adaptive medians were 2.179 s to prove and pack, and 1.111 s to reconstruct and verify with a prepared ring and four fold threads. The 200 ms target remains open.
+
+The adaptive median exceeded the 20,480 B target by 12,133 B. Responses $z_1,z_2$ and their lengths occupied a median of 22,269 B. Other fields occupied 10,347 B, leaving 10,133 B for a replacement opening and its new auxiliary data. Component medians need not sum to the median total. Finer entropy coding saved only 5--7 B per adaptive frame.
+
+\textbf{Can coarser commitment hints close the gap?} Dropping 6, 8 or 10 low commitment bits in a separate full-size bounded-relation trial yielded 33,098, 32,760.5 and 32,475 B (four verified spends per profile)~\cite{hints}. Ten bits saved 623 B over six but raised the verifier norm limit from 1,376,012 to 3,862,412 (2.81 times), requiring new extraction and hardness analysis. Combining this result with adaptive rounding remains untested.
+
+\section{The payment statement to preserve}
+\textbf{Issuance and receipt.} A public mint must bind each recipient commitment to its publicly funded amount. A private spend must hide and range-check each new output amount. Offline delivery binds the one-time key, amount commitment and encrypted opening to one output. Incoming viewers decrypt receipts. Full viewers also recognize spends without spend authority. Two cooperating payers may retain both openings and encapsulation coins. Given the full public history and the promise that both notes were spent, they should be unable to guess which was spent first appreciably better than chance. Successful verification alone supplies no such bound.
+
+\textbf{Spending.} For input $i$, one hidden selector $j_i$ must bind membership in the eligible cover to ownership, the input amount opening and the one-time tag $T_i$. Each input has its own selector. Bind the chain and suite, accepted cover, ordered output envelopes, fee, public exit amounts and destination scripts into the statement. Enforce canonical monetary ranges, integer conservation and the absence of modular wraparound:
+\[
+  \sum_i v_i^{\rm in}=\sum_j v_j^{\rm private}
+                 +\sum_t v_t^{\rm exit}+{\rm fee}.
+\]
+A reference specification expresses that equality as eight radix-256 limb equations. With up to 100 inputs and 16 private outputs, seven signed carry bytes occupy 56 binary coefficients of one degree-64 polynomial. It requires linked 64-bit amount bits, a checked public fee-plus-exits total, $c_0=c_8=0$ and integer limb residuals strictly below 65,437 in absolute value to prevent wraparound. The arithmetic tests covered 1,600 arity pairs and rejected 3,200 mutated witnesses. For four independently blinded commitments, a 2-in/2-out exact-balance opening used 101 binary witness polynomials and verified ANH1 frames of 26,905, 26,932 and 26,921 B (median 26,921 B), measuring only a standalone component without ring, tag or wallet.
+
+Private change is an output. A full public withdrawal may leave zero private change, subject to the transaction-format rules. A public verifier checks eligibility, balance and tag uniqueness within and across transactions before updating the ledger.
+
+The pinned Firo V2 format specifies maxima of 100 inputs and 16 private outputs~\cite{format}. Consensus and policy may impose tighter limits. At 100 inputs, individual 256-byte tags alone require 25,600 B. Experimental 64-byte tags require 6,400 B. Sixteen 1,701-byte envelopes occupy 27,216 B before the proof. A 20 KiB target must specify which input/output counts it covers and distinguish a proof including tags from a complete wire transaction.
+
+\section{Three candidate experiments}
+\subsection{A shorter joint opening for the packed proof}
+Fold or recursively prove the masked witness and randomness responses $z_1,z_2$ against the \emph{same} commitments, challenges and norm bounds. Inner-product and shortness protocols provide components~\cite{lnp,labrador}. The resulting transcript must enforce every original equation, including binary packing, value ranges and rounded tag. The LEASH preprint identifies completeness and extraction problems in concrete LaBRADOR parameter selection~\cite{leash}. Check the proposed repairs for the actual relation before using such an argument.
+
+\textit{Falsification test.} Bind both openings to the original commitments and statement. A replacement exceeding 10,133 B including challenges and auxiliary data fails the fixed-field budget. A preliminary toolkit probe estimated 117,650 B for a replacement covering only 21 linear relations, approximately 128,283 B with its fixed fields. Test honest acceptance at all allowed norm and rounding boundaries and rejection of inconsistent openings. Supply a knowledge-extraction argument and a simulator for correlated payments. Time the entire verifier.
+
+\subsection{Ring-native one-time coins and aggregate balance}
+Choose the one-time payment key and amount commitment so the same hidden selector binds their openings for each input. Aggregate all output ranges and the balance equation in one transaction-level proof. In a same-wallet consolidation, the current Spark spend interface accepts a single wallet spend key and full viewing key for a vector of inputs~\cite{format}. A candidate could commit once to long-term authorization and prove consistency with distinct masks, blinds, selectors and nullifiers on each input. A collaborative transaction needs to accommodate independent owners.
+
+BLOOM supplies one-out-of-many techniques~\cite{bloom}. The BLOOM-LRS research draft estimates 17.4 KiB at $2^{24}$ for a linkable signature at its classical security target~\cite{lrssrc}. That estimate excludes payment relations. SMILE, Fig.~3, reports proof sizes of 28.10 KB for one input/two outputs and 32.87 KB for two inputs/two outputs at $2^{25}$, using the paper's KB convention~\cite{smile}. MatRiCT$^+$ gives another construction for aggregating private inputs~\cite{matrict}.
+
+\textit{Falsification test.} Test 1-in/2-out and 2-in/2-out transfers, restoration, change, independent selectors, viewing permissions and public replay. Mix membership for one coin with ownership, value or tag from another. Any accepted mismatch invalidates the construction. Use two cooperating payers with retained coins and evaluate their ability to match receipts to ordered spends. Report all proofs, tags and envelopes separately. Reject a design whose mandatory payment fields exceed the declared bound.
+
+\subsection{A publicly authenticated set with hidden membership}
+The ledger commits to one common eligible set. A private opening binds an eligible coin to its owner, tag and value. Candidate public accumulators require no recipient-keyed tree.
+
+\textit{Falsification test.} Reproduce the accepted root from public mint records and verify a subsequent private spend without the wallet. Reject unauthorized roots, substituted leaves and reused tags even when the prover changes its selected cover. Measure membership and balance jointly at $2^{24}$. Report preprocessing, mint, witness-update and reorganization costs separately.
+
+\section{Review decision}
+Test the joint opening first. Compare all designs under identical payment and viewing requirements, with security arguments and wire measurements for the same parameters. No final construction has been approved.
+\begin{thebibliography}{11}\footnotesize
+\bibitem{spark} A. Jivanyan and A. Feickert, ``Lelantus Spark: Secure and flexible private transactions,'' FC 2022 Int. Workshops. \url{https://eprint.iacr.org/2021/1173}
+\bibitem{run} Firo research, ``Packed payment proof-size comparison,'' public run 47921221424, 2026. \href{https://github.com/insomp/libsparkpq/actions/runs/47921221424}{Benchmark archive}.
+\bibitem{hints} Firo research, ``Packed commitment-hint ablation,'' public run 47923188396, 2026. \href{https://github.com/insomp/libsparkpq/actions/runs/47923188396}{Benchmark archive}.
+\bibitem{format} Firo Core, Spark V2 spend transaction format, rev. 05f23848. \href{https://github.com/firoorg/firo/blob/05f23848a3a40e508186788cd8bb6fe72ccf329c/src/libspark/spend_transaction.h#L50}{Pinned source}.
+\bibitem{lnp} V. Lyubashevsky, N. K. Nguyen and M. Plan\c{c}on, ``Lattice-based zero-knowledge proofs and applications: Shorter, simpler, and more general,'' CRYPTO, 2022. \url{https://eprint.iacr.org/2022/284}
+\bibitem{labrador} W. Beullens and G. Seiler, ``LaBRADOR: Compact proofs for R1CS from Module-SIS,'' 2022. \url{https://eprint.iacr.org/2022/1341}
+\bibitem{leash} X. Wang and J. Xiang, ``LEASH: When LaBRADOR's guarantees go astray,'' preprint, 2026. \url{https://eprint.iacr.org/2026/2898}
+\bibitem{bloom} V. Lyubashevsky and N. K. Nguyen, ``BLOOM: Bimodal lattice one-out-of-many proofs and applications,'' ASIACRYPT, 2022. \url{https://eprint.iacr.org/2022/1307}
+\bibitem{lrssrc} M. Quintyne-Collins, F. Slaughter and R. Yap, ``Linkable ring signatures from bimodal lattice one-out-of-many proofs,'' research draft. \href{https://github.com/reubenyap/bloom-lrs}{BLOOM-LRS implementation}.
+\bibitem{smile} V. Lyubashevsky, N. K. Nguyen and G. Seiler, ``SMILE: Set membership from ideal lattices with applications to ring signatures and confidential transactions,'' CRYPTO, 2021. \url{https://eprint.iacr.org/2021/564}
+\bibitem{matrict} M. F. Esgin, R. Steinfeld and R. K. Zhao, ``MatRiCT$^+$: More efficient post-quantum private blockchain payments,'' IEEE Symp. Security and Privacy, 2022. \url{https://eprint.iacr.org/2021/545}
+\end{thebibliography}
+\end{document}
+

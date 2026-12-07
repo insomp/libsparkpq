@@ -1,0 +1,10 @@
+PASS deterministic seed 20261208
+PASS 1600 balanced cases, all supported (inputs, private outputs) shapes
+PASS 1600 single-note-bit mutations and 1600 forged carry-bit mutations rejected
+PASS 8 balance edge cases, honest carry extrema -16 and 99 exercised
+PASS integer limb residual extrema -36975 and 58395 attained, field modulus 65437
+PASS all 216 exported field rows cross-checked against independent digit equations
+PASS 3 scalar-mod-p aliases and 2 unsigned-word wrap aliases rejected
+PASS 8 padding-bit mutations, 1 nonbinary assignment and 3 invalid public totals rejected
+GATE 8 balance rows, 1 zero-padding row, 56 binary carries in one 64-coefficient polynomial
+TERMS 64*(inputs+private_outputs)+112 balance terms, 8 padding terms
