@@ -173,3 +173,31 @@ old="        if (stats) stats->attempts = attempt;"
 assert s.count(old)==1
 s=s.replace(old,"        if(attempt>4096) throw std::runtime_error(\"research prover retry limit\");\n"+old)
 p.write_text(s)
+
+# Byte-identical streaming digest of packed ring coefficients, no 8-GiB temporary
+# serialization buffer. Existing constructor and SHAKE128 output are unchanged.
+edit("include/bloom/shake.h",[
+    ("    void squeeze(std::span<uint8_t> out);",
+     "    Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> words);\n    void squeeze(std::span<uint8_t> out);")
+])
+edit("src/shake.cpp",[
+    ("void Shake128::squeeze(std::span<uint8_t> out) {",
+     """Shake128::Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> words) {
+    std::size_t i=0;
+    auto absorb=[&](uint8_t v){xor_byte(s,i++,v);if(i==RATE){keccak_f(s);i=0;}};
+    for(auto b:prefix)absorb(b);
+    for(auto w:words){absorb(uint8_t(w));absorb(uint8_t(w>>8));}
+    xor_byte(s,i,0x1f);xor_byte(s,RATE-1,0x80);
+}
+void Shake128::squeeze(std::span<uint8_t> out) {""")
+])
+edit("src/lrs.cpp",[
+    ("""    std::vector<uint8_t> in = {'r', 'i', 'n', 'g'};
+    in.reserve(4 + ring.coeffs.size() * 2);
+    for (auto c : ring.coeffs) { in.push_back(uint8_t(c)); in.push_back(uint8_t(c >> 8)); }
+    Seed d;
+    Shake128(in).squeeze(d);""",
+     """    const std::array<uint8_t,4> prefix{'r','i','n','g'};
+    Seed d;
+    Shake128(prefix,ring.coeffs).squeeze(d);""")
+])

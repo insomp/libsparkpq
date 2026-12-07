@@ -1,0 +1,60 @@
+#include "native.hpp"
+#include <bloom/shake.h>
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+using namespace sparkpq::native_bloom;
+namespace {
+using Clock=std::chrono::steady_clock;
+double ms(Clock::time_point a,Clock::time_point b){return std::chrono::duration<double,std::milli>(b-a).count();}
+Seed seed(unsigned n){Seed a{};a[0]=uint8_t(n);a[1]=uint8_t(n>>8);a[2]=1;return a;}
+void check(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
+// SplitMix64 is ONLY for synthetic public decoys, never for keys, notes or prover randomness.
+uint64_t next(uint64_t& state){uint64_t z=(state+=0x9e3779b97f4a7c15ULL);
+    z=(z^(z>>30))*0xbf58476d1ce4e5b9ULL;z=(z^(z>>27))*0x94d049bb133111ebULL;return z^(z>>31);}
+}
+int main(int argc,char** argv){try{
+    unsigned k=argc>1?unsigned(std::stoul(argv[1])):6,threads=argc>2?unsigned(std::stoul(argv[2])):4;
+    uint64_t budget=argc>3?std::stoull(argv[3]):12;
+    check(k<=6&&threads>=1&&threads<=64&&budget>=1&&budget<=1024,"depth/threads/budget");
+    const size_t n=size_t(64)<<(3*k),nd=4*bloom::D;
+    const uint64_t bytes=uint64_t(n)*nd*2;
+    // ring plus first-fold buffers, allocation margin; OS/cgroup preflight in workflow.
+    check(bytes+bytes/8+(256ULL<<20)<=budget*(1ULL<<30),"packed memory budget");
+    bloom::set_fold_threads(threads);Suite s(seed(1),true);
+    // Actual split witness: use recipient and mask independently, as in reusable receiving.
+    auto owner=s.coin(1000,seed(2),seed(3),{1});
+    owner.secret=s.offline_recover(seed(20),seed(21));owner.coin.key=s.public_key(owner.secret);
+    auto out=s.coin(990,seed(4),seed(5),{1});
+    std::vector<Coin> outputs{out.coin};std::vector<Opening> openings{out.opening};
+    auto tag=s.tag(owner.secret);auto a=Clock::now();
+    bloom::Ring ring{nd,{}};ring.coeffs.resize(n*nd);
+    uint64_t state=0x8a19c0e54471a21bULL;
+    for(size_t i=0;i<n;++i){
+        auto* col=ring.coeffs.data()+i*nd;
+        // Synthetic, distinct public keys; first coefficient differs from owner.
+        col[0]=uint16_t((owner.coin.key[0]+1)%bloom::P);
+        col[1]=uint16_t(i%bloom::P);col[2]=uint16_t(i/bloom::P);
+        for(size_t j=3;j<3*bloom::D;++j)col[j]=uint16_t(next(state)%bloom::P);
+    }
+    const size_t index=n/2+7;auto* col=ring.coeffs.data()+index*nd;
+    std::copy(owner.coin.key.begin(),owner.coin.key.end(),col);
+    for(size_t j=0;j<bloom::D;++j)col[2*bloom::D+j]=uint16_t(owner.coin.commitment[j]);
+    check(ring.size()==n,"exact ring count");auto b=Clock::now();
+    auto digest=bloom::ring_digest(ring);auto c=Clock::now();
+    if(k==0){Bytes serialized{'r','i','n','g'};for(auto w:ring.coeffs){serialized.push_back(uint8_t(w));serialized.push_back(uint8_t(w>>8));}
+        Seed old{};bloom::Shake128(serialized).squeeze(old);check(old==digest,"streaming digest mismatch");}
+    std::cerr<<"generated and digested "<<n<<" columns; starting proof\n";
+    auto proof=s.prove_packed_lab(ring,digest,index,owner,outputs,openings,10,tag,seed(10));auto d=Clock::now();
+    std::cerr<<"proof generated: "<<proof.size()<<" bytes; verifying\n";
+    check(s.verify_packed_lab(ring,digest,outputs,10,tag,proof),"proof verification");auto e=Clock::now();
+    // Recompute digest independently (cold verification component, no assumed digest trust).
+    auto fresh=bloom::ring_digest(ring);auto f=Clock::now();check(fresh==digest,"digest stability");
+    check(!s.verify_packed_lab(ring,fresh,outputs,11,tag,proof),"public amount mutation accepted");
+    auto corrupt=proof;corrupt.pop_back();check(!s.verify_packed_lab(ring,fresh,outputs,10,tag,corrupt),"truncated proof accepted");
+    std::cout<<"members,depth,threads,packed_ring_bytes,proof_bytes,proof_and_tag_bytes,ring_build_ms,digest_ms,prove_cached_ms,verify_cached_ms,redigest_ms,cold_verify_ms,verified\n";
+    std::cout<<n<<","<<k<<","<<threads<<","<<bytes<<","<<proof.size()<<","<<proof.size()+tag.size()*2<<","<<ms(a,b)<<","<<ms(b,c)<<","<<ms(c,d)<<","<<ms(d,e)<<","<<ms(e,f)<<","<<ms(d,e)+ms(e,f)<<",1"<<std::endl;
+    return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<std::endl;return 1;}}

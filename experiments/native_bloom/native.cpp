@@ -38,12 +38,12 @@ Poly eval(const PolyVec& m,const PolyVec& w,std::size_t row){Poly out{};for(std:
 void set(PolyVec& a,std::size_t cols,std::size_t row,std::size_t col,const Poly& v){a.at(row*cols+col)=v;}
 void rehash(PublicParams& pp){pp.Ah=to_ntt(pp.A);pp.Bh=to_ntt(pp.B);}
 Params custom(unsigned k,std::size_t n,std::size_t nB,std::size_t m){
-    require(k<=5&&n<=4&&nB<=2&&m>0&&m<=128,"experimental parameter bounds");
+    require(k<=6&&n<=4&&nB<=2&&m>0&&m<=128,"experimental parameter bounds");
     auto p=make_params(1,k,true);p.n=n;p.nB=nB;p.m=m;p.m1=m+k+1;
     // Formula from upstream, NOT a new security estimate.
     p.s1=1.2*140*std::sqrt(double(m*D+k+1));p.s3=std::sqrt(337.0)*std::sqrt(double(m*D+k+2));return p;
 }
-unsigned depth(std::size_t n){for(unsigned k=0;k<=5;++k)if(n==(std::size_t(64)<<(3*k)))return k;throw std::invalid_argument("requires exact 64*8^k real coins (k<=5)");}
+unsigned depth(std::size_t n){for(unsigned k=0;k<=6;++k)if(n==(std::size_t(64)<<(3*k)))return k;throw std::invalid_argument("requires exact 64*8^k coins (k<=6)");}
 bool add(Amount& a,Amount b){if(a>MAX_AMOUNT||b>MAX_AMOUNT-a)return false;a+=b;return true;}
 void put_coin(Bytes& a,const Coin& c){coeff_bytes(a,c.key);poly_bytes(a,c.commitment);field(a,c.note);}
 std::vector<Poly> refreshes(const SpendPQ& t){std::vector<Poly> out;for(const auto& i:t.inputs)out.push_back(i.refreshed);return out;}
@@ -276,6 +276,37 @@ bool Suite::verify_unified(const std::vector<Coin>& coins,const std::vector<Coin
         auto pp=unified_params(depth(coins.size()),outputs,public_out);auto ring=unified_ring(coins);
         return bloom::verify(pp,ring,bloom::ring_digest(ring),
           unified_message(coins,outputs,public_out,t,msg),{t,proof});
+    }catch(...){return false;}
+}
+namespace {
+Bytes packed_context(const Seed& suite,const Seed& digest,const std::vector<Coin>& outputs,Amount public_out,const Coeffs& t){
+    require(residues(t,2*bloom::D),"packed tag");
+    Bytes m=domain("FiroPQ/unified/packed-synthetic-only/v1",suite);
+    append(m,digest);number(m,public_out);coeff_bytes(m,t);number(m,outputs.size(),4);
+    for(const auto& c:outputs)put_coin(m,c);return m;
+}
+}
+Bytes Suite::prove_packed_lab(const bloom::Ring& ring,const Seed& digest,std::size_t index,const Owned& input,
+        const std::vector<Coin>& outputs,const std::vector<Opening>& openings,Amount public_out,
+        const Coeffs& t,const Seed& rnd)const{
+    require(ring.nd==4*bloom::D&&ring.coeffs.size()%ring.nd==0&&index<ring.size()&&
+      public_key(input.secret)==input.coin.key&&tag(input.secret)==t&&
+      commit(input.opening)==input.coin.commitment&&openings.size()==outputs.size(),"packed input");
+    auto pp=unified_params(depth(ring.size()),outputs,public_out);
+    std::vector<Opening> all{input.opening};all.insert(all.end(),openings.begin(),openings.end());
+    auto v=value_relation(seed_,H_,G_,{bloom::Poly{}},outputs,0,public_out,&all,true);
+    auto w=binary_polys(input.secret,key_columns());w.insert(w.end(),v.witness.begin(),v.witness.end());
+    for(std::size_t row=0;row<4;++row){auto p=eval(pp.A,w,row);
+        for(std::size_t j=0;j<bloom::D;++j)require(p[j]==ring.coeffs[index*ring.nd+row*bloom::D+j],"packed membership");}
+    auto sig=bloom::sign(pp,ring,digest,index,flatten(w),packed_context(seed_,digest,outputs,public_out,t),rnd);
+    require(sig.tag==t&&!sig.proof.empty()&&sig.proof.size()<=MAX_PROOF,"packed proof shape");return sig.proof;
+}
+bool Suite::verify_packed_lab(const bloom::Ring& ring,const Seed& digest,const std::vector<Coin>& outputs,
+        Amount public_out,const Coeffs& t,const Bytes& proof)const{
+    try{
+        if(ring.nd!=4*bloom::D||ring.coeffs.size()%ring.nd!=0||proof.empty()||proof.size()>MAX_PROOF||!residues(t,2*bloom::D))return false;
+        auto pp=unified_params(depth(ring.size()),outputs,public_out);
+        return bloom::verify(pp,ring,digest,packed_context(seed_,digest,outputs,public_out,t),{t,proof});
     }catch(...){return false;}
 }
 Bytes Suite::prove_values(const std::vector<bloom::Poly>& ins,const std::vector<Coin>& outs,Amount pi,Amount po,const std::vector<Opening>& o,const Bytes& msg,const Seed& rnd)const{

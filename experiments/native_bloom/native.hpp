@@ -51,6 +51,13 @@ public:
                         Amount public_out,const Coeffs& tag,const Bytes& message,const Seed& randomness)const;
     bool verify_unified(const std::vector<Coin>& ring,const std::vector<Coin>& outputs,
                         Amount public_out,const Coeffs& tag,const Bytes& message,const Bytes& proof)const;
+    // Packed synthetic-ring benchmark only; digest is computed by the caller
+    // from the exact immutable ring. Never expose as a consensus verifier.
+    Bytes prove_packed_lab(const bloom::Ring&,const Seed& digest,std::size_t index,const Owned&,
+                          const std::vector<Coin>&,const std::vector<Opening>&,Amount,
+                          const Coeffs&,const Seed& randomness)const;
+    bool verify_packed_lab(const bloom::Ring&,const Seed& digest,const std::vector<Coin>&,
+                           Amount,const Coeffs&,const Bytes&)const;
     Bytes prove_values(const std::vector<bloom::Poly>& inputs,const std::vector<Coin>& outputs,
                        Amount public_in,Amount public_out,const std::vector<Opening>&,
                        const Bytes& message,const Seed&) const;
