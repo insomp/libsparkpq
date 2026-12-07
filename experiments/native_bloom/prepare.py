@@ -173,3 +173,18 @@ old="        if (stats) stats->attempts = attempt;"
 assert s.count(old)==1
 s=s.replace(old,"        if(attempt>4096) throw std::runtime_error(\"research prover retry limit\");\n"+old)
 p.write_text(s)
+
+# SHAKE256 uses the same FIPS 202 permutation, with rate 136 instead of 168.
+# Extend only the build-local source, leaving upstream SHAKE128 untouched.
+p = dest / "include/bloom/shake.h"
+s = p.read_text()
+start = s.index("class Shake128 {")
+end = s.index("\n};", start) + 3
+s = s[:end] + "\n\n" + s[start:end].replace("Shake128","Shake256").replace("RATE = 168","RATE = 136") + s[end:]
+p.write_text(s)
+p = dest / "src/shake.cpp"
+s = p.read_text()
+start = s.index("Shake128::Shake128")
+end = s.rindex("} // namespace bloom")
+s = s[:end] + s[start:end].replace("Shake128","Shake256") + s[end:]
+p.write_text(s)

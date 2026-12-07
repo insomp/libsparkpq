@@ -44,6 +44,7 @@ public:
     bool valid_coin(const Coin&)const;
     const Seed& seed()const{return seed_;}
 private:
+    friend class OfflineSuite;
     Seed seed_;
     bloom::PublicParams base_;
     bloom::PolyVec H_;

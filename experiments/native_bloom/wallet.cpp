@@ -227,6 +227,80 @@ Owned Wallet::recover(const Received& r)const{
     need(checked&&checked->opening.amount==r.opening.amount&&checked->opening.randomness==r.opening.randomness&&own.coin.key==r.coin.key,"invalid received opening");
     return {r.coin,r.opening,std::move(own.secret)};
 }
+
+namespace {
+bool offline_shape(const OfflineAddress& a){return address_shape({a.chain,a.suite,a.master_public,a.kem_key});}
+PKey offline_kem(const Root& view,const Seed& chain,const Seed& suite){
+    auto seed=derive(view,"offline-kem-v2",chain,suite,0);
+    try{auto k=key_import(seed,true);OPENSSL_cleanse(seed.data(),seed.size());return k;}
+    catch(...){OPENSSL_cleanse(seed.data(),seed.size());throw;}
+}
+Bytes offline_ad(const Seed& chain,const Seed& suite,const Coin& c,std::span<const uint8_t> ct){
+    auto b=aad(chain,suite,c,ct);b[12]='2'; // note domain version; AEAD key also domain separated
+    return b;
+}
+struct OfflineDecoded {
+    Opening opening;
+    Seed mask;
+    ~OfflineDecoded(){OPENSSL_cleanse(mask.data(),mask.size());}
+};
+std::optional<OfflineDecoded> receive_offline(const OfflineSuite& s,const OfflineView& v,const Coin& c){
+    if(!offline_shape(v.address)||v.address.suite!=s.seed()||!s.values().valid_coin(c)||c.note.size()!=NOTE||c.note[0]!=2)return {};
+    try{
+        auto sk=offline_kem(v.root,v.address.chain,v.address.suite);if(pub(sk)!=v.address.kem_key)return {};
+        auto ct=std::span<const uint8_t>(c.note).subspan(1,CT);Root ss{};if(!decaps(sk,ct,ss))return {};
+        auto mask=derive32(ss,"offline-mask-v2",v.address.chain,s.seed(),0);
+        auto key=derive32(ss,"offline-note-aead-v2",v.address.chain,s.seed(),0);OPENSSL_cleanse(ss.data(),ss.size());
+        if(s.diversify(v.address.master_public,mask)!=c.key){OPENSSL_cleanse(key.data(),key.size());OPENSSL_cleanse(mask.data(),mask.size());return {};}
+        auto p=decrypt(key,std::span<const uint8_t>(c.note).subspan(1+CT,NONCE),offline_ad(v.address.chain,s.seed(),c,ct),std::span<const uint8_t>(c.note).subspan(1+CT+NONCE));
+        OPENSSL_cleanse(key.data(),key.size());if(!p){OPENSSL_cleanse(mask.data(),mask.size());return {};}
+        auto o=opening(*p);OPENSSL_cleanse(p->data(),p->size());
+        if(s.values().commit(o)!=c.commitment){OPENSSL_cleanse(mask.data(),mask.size());return {};}
+        OfflineDecoded out{std::move(o),mask};OPENSSL_cleanse(mask.data(),mask.size());return out;
+    }catch(...){return {};}
+}
+}
+Bytes encode_offline_address(const OfflineAddress& a){
+    need(offline_shape(a),"offline address");Bytes b{2};append(b,a.chain);append(b,a.suite);
+    for(auto c:a.master_public)integer(b,c,2);append(b,a.kem_key);append(b,checksum(b));return b;
+}
+OfflineAddress decode_offline_address(const Bytes& b){
+    need(b.size()==ADDRESS&&b[0]==2,"offline address version/size");
+    auto h=checksum(std::span<const uint8_t>(b).first(b.size()-32));need(CRYPTO_memcmp(h.data(),b.data()+b.size()-32,32)==0,"offline address checksum");
+    OfflineAddress a;std::copy_n(b.begin()+1,32,a.chain.begin());std::copy_n(b.begin()+33,32,a.suite.begin());
+    for(size_t i=0;i<KEY;++i)a.master_public.push_back(uint16_t(read(std::span<const uint8_t>(b).subspan(65+2*i,2))));
+    a.kem_key.assign(b.begin()+65+2*KEY,b.end()-32);need(offline_shape(a),"offline address encoding");(void)key_import(a.kem_key,false);return a;
+}
+OfflineWallet::OfflineWallet(Root master,Seed chain,const OfflineSuite& s):suite_(s),chain_(chain){
+    need(nonzero(master)&&nonzero(chain),"offline root");
+    spending_=derive32(master,"offline-spending-root-v2",chain_,suite_.seed(),0);
+    viewing_=derive32(master,"offline-view-root-v2",chain_,suite_.seed(),0);OPENSSL_cleanse(master.data(),master.size());
+}
+OfflineWallet::~OfflineWallet(){OPENSSL_cleanse(spending_.data(),spending_.size());OPENSSL_cleanse(viewing_.data(),viewing_.size());}
+OfflineAddress OfflineWallet::address()const{
+    auto k=suite_.master(spending_);auto kem=offline_kem(viewing_,chain_,suite_.seed());
+    OPENSSL_cleanse(k.sk.s.data(),k.sk.s.size());return {chain_,suite_.seed(),std::move(k.pk),pub(kem)};
+}
+OfflineView OfflineWallet::view()const{return {viewing_,address()};}
+PaymentNote pay_offline(const OfflineSuite& s,const Seed& chain,const OfflineAddress& a,Amount amount){
+    need(offline_shape(a)&&a.chain==chain&&a.suite==s.seed(),"offline payment domain");
+    auto pk=key_import(a.kem_key,false);Bytes ct(CT);Root ss{};encaps(pk,ct,ss);
+    auto mask=derive32(ss,"offline-mask-v2",chain,s.seed(),0);auto key=derive32(ss,"offline-note-aead-v2",chain,s.seed(),0);OPENSSL_cleanse(ss.data(),ss.size());
+    auto rnd=new_root();auto o=s.values().blind(amount,rnd);OPENSSL_cleanse(rnd.data(),rnd.size());
+    Coin c{s.diversify(a.master_public,mask),s.values().commit(o),{}};OPENSSL_cleanse(mask.data(),mask.size());
+    std::array<uint8_t,NONCE> nonce{};random(nonce);auto p=opening_bytes(o);
+    auto sealed=encrypt(key,nonce,offline_ad(chain,s.seed(),c,ct),p);OPENSSL_cleanse(key.data(),key.size());OPENSSL_cleanse(p.data(),p.size());
+    c.note={2};append(c.note,ct);append(c.note,nonce);append(c.note,sealed);need(s.values().valid_coin(c),"offline coin");return {std::move(c),std::move(o)};
+}
+std::optional<PaymentNote> scan_offline(const OfflineSuite& s,const OfflineView& v,const Coin& c){
+    auto r=receive_offline(s,v,c);if(!r)return {};return PaymentNote{c,std::move(r->opening)};
+}
+std::optional<Owned> OfflineWallet::recover(const Coin& c)const{
+    auto v=view();auto r=receive_offline(suite_,v,c);OPENSSL_cleanse(v.root.data(),v.root.size());if(!r)return {};
+    auto master=suite_.master(spending_);auto sk=suite_.spend_key(master.sk,r->mask);OPENSSL_cleanse(master.sk.s.data(),master.sk.s.size());
+    need(suite_.public_key(sk)==c.key,"offline spending witness");return Owned{c,std::move(r->opening),std::move(sk)};
+}
+
 MintPQ Wallet::mint(const LabPool& pool,const Seed& funding,Amount value,Amount fee,const std::vector<Recipient>& recipients)const{
     need(pool.chain()==chain_&&pool.suite_seed()==suite_.seed()&&pool.funding_available(funding),"wrong pool/funding");
     need(!recipients.empty()&&recipients.size()<=MAX_ITEMS&&value>fee&&value<=MAX_AMOUNT,"mint limits");

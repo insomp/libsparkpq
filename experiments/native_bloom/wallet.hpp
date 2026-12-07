@@ -1,5 +1,6 @@
 #pragma once
 #include "native.hpp"
+#include "offline.hpp"
 #include <optional>
 
 namespace sparkpq::native_bloom::wallet {
@@ -41,6 +42,23 @@ private:
 };
 // The caller supplies its authenticated issued-address book. Scan is bounded.
 // View keys disclose amounts and openings, and may facilitate transaction tracing.
+// Offline suite: distinct address and note versions; cannot be used with legacy Suite.
+struct OfflineAddress { Seed chain{},suite{}; Coeffs master_public; Bytes kem_key; };
+struct OfflineView { Root root{}; OfflineAddress address; };
+Bytes encode_offline_address(const OfflineAddress&);
+OfflineAddress decode_offline_address(const Bytes&);
+PaymentNote pay_offline(const OfflineSuite&,const Seed& chain,const OfflineAddress&,Amount);
+std::optional<PaymentNote> scan_offline(const OfflineSuite&,const OfflineView&,const Coin&);
+class OfflineWallet {
+public:
+    OfflineWallet(Root master,Seed chain,const OfflineSuite&);
+    ~OfflineWallet();
+    OfflineAddress address()const;
+    OfflineView view()const;
+    std::optional<Owned> recover(const Coin&)const;
+private:
+    OfflineSuite suite_;Seed chain_;Root spending_,viewing_;
+};
 std::vector<Received> scan_view(const Suite&,const View&,const std::vector<Issued>&,
                                 const std::vector<Coin>&);
 }

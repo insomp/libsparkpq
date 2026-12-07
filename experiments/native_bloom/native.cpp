@@ -1,4 +1,6 @@
 #include "native.hpp"
+#include "offline.hpp"
+#include "offline_circuit.hpp"
 #include <bloom/shake.h>
 #include <algorithm>
 #include <cmath>
@@ -195,6 +197,102 @@ Bytes Suite::prove_values(const std::vector<bloom::Poly>& ins,const std::vector<
 bool Suite::verify_values(const std::vector<bloom::Poly>& ins,const std::vector<Coin>& outs,Amount pi,Amount po,const Bytes& msg,const Bytes& proof)const{
     try{if(proof.empty()||proof.size()>MAX_PROOF)return false;auto v=value_relation(seed_,H_,G_,ins,outs,pi,po,nullptr);
         return bloom::verify(v.pp,v.ring,bloom::ring_digest(v.ring),msg,{Coeffs(bloom::D,0),proof});
+    }catch(...){return false;}
+}
+
+
+namespace {
+constexpr size_t OFF_NONCE_COL=OFFLINE_KEY+1+2*R, OFF_RESULT_COL=OFF_NONCE_COL+6, OFF_PREFIX=(OFF_RESULT_COL+4)*D;
+constexpr size_t OFF_PROOF_CAP=2*1024*1024;
+Seed offline_seed(const Seed& in){
+    Seed out{};auto b=domain("FiroPQ/offline-suite/research/v1",in);bloom::Shake256(b).squeeze(out);return out;
+}
+PolyVec offmask(const Seed& suite,const Seed& seed){
+    auto b=domain("FiroPQ/offline-mask/v1",suite);append(b,seed);bloom::Shake256 x(b);
+    PolyVec r(OFFLINE_MASK);for(auto& p:r)for(auto& a:p)a=x.uniform_mod(2);return r;
+}
+Seed prf_key(const SecretKey& s){
+    require(s.s.size()==OFFLINE_KEY*D,"offline secret width");Seed r{};for(size_t i=0;i<256;++i){require(s.s[i]<=1,"secret bit");r[i/8]|=uint8_t(s.s[i]<<(i%8));}return r;
+}
+template<size_t N> void byte_bits(std::vector<uint8_t>& w,size_t off,const std::array<uint8_t,N>& a){
+    require(off+N*8<=w.size(),"bit layout");for(size_t i=0;i<N*8;++i)w[off+i]=(a[i/8]>>(i%8))&1;
+}
+void append_bits(Coeffs& out,const OfflineNonce& a){for(size_t i=0;i<a.size()*8;++i)out.push_back(uint16_t((a[i/8]>>(i%8))&1));}
+}
+OfflineSuite::OfflineSuite(Seed seed):values_(offline_seed(seed)){
+    require(nonzero(seed),"offline setup seed");
+    bloom::Shake256 x(domain("FiroPQ/offline-matrix/v1",values_.seed()));
+    A_mask_.resize(2*OFFLINE_MASK);for(auto& p:A_mask_)for(auto& a:p)a=x.uniform_mod(P);
+    B_.resize(2*(OFFLINE_KEY+4));for(auto& p:B_)for(auto& a:p)a=x.uniform_mod(P);
+    // Preserve the original Set I A/B blocks for the recipient's base secret.
+    for(size_t i=0;i<2;++i)for(size_t j=0;j<OFFLINE_BASE;++j)B_[i*(OFFLINE_KEY+4)+j]=values_.base_.B[i*OFFLINE_BASE+j];
+}
+bloom::KeyPair OfflineSuite::master(const Seed& seed)const{return bloom::keygen(values_.base_,seed);}
+Coeffs OfflineSuite::diversify(const Coeffs& master_public,const Seed& mask_seed)const{
+    require(residues(master_public,2*D)&&std::any_of(master_public.begin(),master_public.end(),[](auto x){return x!=0;}),"master key");
+    const auto r=offmask(seed(),mask_seed);Coeffs out=master_public;
+    for(size_t i=0;i<2;++i){auto a=eval(A_mask_,r,i);for(size_t j=0;j<D;++j)out[i*D+j]=mod(int64_t(out[i*D+j])+a[j]);}return out;
+}
+SecretKey OfflineSuite::spend_key(const SecretKey& s,const Seed& mask_seed)const{
+    auto w=binary_polys(s,OFFLINE_BASE);auto r=offmask(seed(),mask_seed);w.insert(w.end(),r.begin(),r.end());return flatten(w);
+}
+Coeffs OfflineSuite::public_key(const SecretKey& s)const{
+    auto w=binary_polys(s,OFFLINE_KEY);PolyVec a(w.begin(),w.begin()+OFFLINE_BASE),b(w.begin()+OFFLINE_BASE,w.end());Coeffs out;
+    for(size_t i=0;i<2;++i){auto p=plus(eval(values_.base_.A,a,i),eval(A_mask_,b,i));for(auto x:p)out.push_back(uint16_t(x));}return out;
+}
+OfflineNonce OfflineSuite::nonce(const Coeffs& key)const{
+    require(residues(key,2*D),"offline public key");auto b=domain("FiroPQ/offline-output-nonce/v1",seed());coeff_bytes(b,key);
+    OfflineNonce n{};bloom::Shake256(b).squeeze(n);return n;
+}
+Coeffs OfflineSuite::tag(const SecretKey& s)const{
+    auto w=binary_polys(s,OFFLINE_KEY);auto z=offline_circuit::hash(prf_key(s),nonce(public_key(s)));
+    for(size_t i=0;i<4;++i){Poly p{};for(size_t j=0;j<D;++j){auto bit=i*D+j;p[j]=(z[bit/8]>>(bit%8))&1;}w.push_back(p);}
+    Coeffs out;for(size_t i=0;i<2;++i){auto p=eval(B_,w,i);for(auto x:p)out.push_back(uint16_t(x));}return out;
+}
+bloom::PublicParams OfflineSuite::parameters(std::vector<bloom::LinearConstraint> equations,size_t m)const{
+    require(m>=OFF_PREFIX/D&&m<=6250,"offline circuit dimensions");
+    auto p=make_params(1,0,true);p.n=10;p.nB=2;p.m=m;p.m1=m+1;
+    p.s1=1.2*140*std::sqrt(double(m*D+1));p.s3=std::sqrt(337.0)*std::sqrt(double(m*D+2));
+    // No security estimate is available for this very large witness.
+    auto gen=p;gen.n=1;gen.nB=1;auto pp=setup(gen,seed());pp.prm=p;pp.experimental=true;pp.extra=std::move(equations);
+    pp.A.assign(p.n*m,Poly{});pp.B.assign(p.nB*m,Poly{});
+    pp.Ah.assign(p.n*m,NttPoly{});pp.Bh.assign(p.nB*m,NttPoly{});
+    auto A=[&](size_t row,size_t col,const Poly& a){pp.A[row*m+col]=a;pp.Ah[row*m+col]=to_ntt(a);};
+    auto B=[&](size_t row,size_t col,const Poly& a){pp.B[row*m+col]=a;pp.Bh[row*m+col]=to_ntt(a);};
+    for(size_t i=0;i<2;++i){
+        for(size_t j=0;j<OFFLINE_BASE;++j)A(i,j,values_.base_.A[i*OFFLINE_BASE+j]);
+        for(size_t j=0;j<OFFLINE_MASK;++j)A(i,OFFLINE_BASE+j,A_mask_[i*OFFLINE_MASK+j]);
+        for(size_t j=0;j<OFFLINE_KEY;++j)B(i,j,B_[i*(OFFLINE_KEY+4)+j]);
+        for(size_t j=0;j<4;++j)B(i,OFF_RESULT_COL+j,B_[i*(OFFLINE_KEY+4)+OFFLINE_KEY+j]);
+    }
+    A(2,OFFLINE_KEY,values_.G_);A(3,OFFLINE_KEY,values_.G_);
+    for(size_t j=0;j<R;++j){A(2,OFFLINE_KEY+1+j,values_.H_[j]);A(3,OFFLINE_KEY+1+R+j,values_.H_[j]);}
+    Poly one{};one[0]=1;for(size_t j=0;j<6;++j)A(4+j,OFF_NONCE_COL+j,one);
+    return pp;
+}
+bloom::Ring OfflineSuite::ring(const std::vector<Coin>& coins,const Poly& refreshed)const{
+    require(coins.size()==64&&canonical(refreshed),"offline ring size");Ring r{10*D,{}};r.coeffs.reserve(coins.size()*r.nd);std::set<Coeffs> keys;std::set<OfflineNonce> nonces;
+    for(auto& c:coins){require(values_.valid_coin(c)&&keys.insert(c.key).second,"ring key");auto n=nonce(c.key);require(nonces.insert(n).second,"ring nonce collision");
+        r.coeffs.insert(r.coeffs.end(),c.key.begin(),c.key.end());for(auto x:c.commitment)r.coeffs.push_back(uint16_t(x));for(auto x:refreshed)r.coeffs.push_back(uint16_t(x));append_bits(r.coeffs,n);}
+    return r;
+}
+Bytes OfflineSuite::sign_member(const std::vector<Coin>& coins,const SpendWitness& w,const Input& in,const Bytes& msg,const Seed& rnd)const{
+    require(w.index<coins.size()&&w.owner.coin.key==coins[w.index].key&&w.owner.coin.commitment==coins[w.index].commitment&&public_key(w.owner.secret)==w.owner.coin.key,"offline ownership");
+    require(w.owner.opening.amount==w.refreshed.amount&&values_.commit(w.owner.opening)==w.owner.coin.commitment&&values_.commit(w.refreshed)==in.refreshed&&tag(w.owner.secret)==in.tag,"offline value/tag");
+    auto polys=binary_polys(w.owner.secret,OFFLINE_KEY);polys.push_back(bits(w.refreshed.amount-1));
+    polys.insert(polys.end(),w.owner.opening.randomness.begin(),w.owner.opening.randomness.end());polys.insert(polys.end(),w.refreshed.randomness.begin(),w.refreshed.randomness.end());
+    auto prefix=flatten(polys).s;prefix.resize(OFF_PREFIX);byte_bits(prefix,OFF_NONCE_COL*D,nonce(w.owner.coin.key));
+    auto circuit=offline_circuit::build(std::move(prefix),0,OFF_NONCE_COL*D,OFF_RESULT_COL*D);
+    require(offline_circuit::satisfied(circuit),"offline PRF circuit");size_t m=(circuit.bits.size()+D-1)/D;circuit.bits.resize(m*D);
+    auto pp=parameters(std::move(circuit.equations),m);auto r=ring(coins,in.refreshed);
+    auto sig=bloom::sign(pp,r,bloom::ring_digest(r),w.index,SecretKey{std::move(circuit.bits)},msg,rnd);
+    require(sig.tag==in.tag&&sig.proof.size()<=OFF_PROOF_CAP,"offline proof/tag");return sig.proof;
+}
+bool OfflineSuite::verify_member(const std::vector<Coin>& coins,const Input& in,const Bytes& msg)const{
+    try{if(!residues(in.tag,2*D)||in.proof.empty()||in.proof.size()>OFF_PROOF_CAP)return false;
+        auto r=ring(coins,in.refreshed);auto circuit=offline_circuit::build(std::vector<uint8_t>(OFF_PREFIX),0,OFF_NONCE_COL*D,OFF_RESULT_COL*D);
+        auto pp=parameters(std::move(circuit.equations),(circuit.bits.size()+D-1)/D);
+        return bloom::verify(pp,r,bloom::ring_digest(r),msg,{in.tag,in.proof});
     }catch(...){return false;}
 }
 
