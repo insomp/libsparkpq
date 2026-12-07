@@ -1,0 +1,2 @@
+wallets=3 offline_payments=65 equal_amounts=true owned_counts=22,22,21 incoming_view_trials=195 full_wallet_trials=195 distinct_keys=65 distinct_notes=65 distinct_recipient_tags=65
+independent_valid_carrier_spends=3 cover_size=64 snapshots=64,65 two_proofs_same_coin_same_tag=true distinct_coin_same_address_distinct_tag=true changed_anchor_cover_fee_destination_opening_and_proof_randomness=true

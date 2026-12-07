@@ -1,0 +1,34 @@
+initial prove_seconds 1.9654 return 0
+prove ok proof_bytes=74661926 rounds=219 word_and=21096 ms_including_proof_io=1955.35
+ 
+initial replay return 0 proof_bytes 74661926
+standalone verifier directory contains only: proof.bin, public.bin, zkprove
+verify ok proof_bytes=74661926 rounds=219 word_and=21096 ms_including_proof_io=994.904
+accepted_original_statement=true
+rejected_changed_public_destination=true
+public_statement_sha256=c17c83cb760ee13e6fcdcb8f27c35ceaf83eeae27e96fa3a9ea13dedd1ed033a
+proof_sha256=5a9e9c2b4f20e5ee2831c03b5f58ff9689d971d5c56ca15fbb063fa9ea98379b
+ 
+same-coin prove_seconds 1.7688 return 0
+prove ok proof_bytes=74661926 rounds=219 word_and=21096 ms_including_proof_io=1756.08
+ 
+same-coin replay return 0 proof_bytes 74661926
+standalone verifier directory contains only: proof.bin, public.bin, zkprove
+verify ok proof_bytes=74661926 rounds=219 word_and=21096 ms_including_proof_io=851.053
+accepted_original_statement=true
+rejected_changed_public_destination=true
+public_statement_sha256=eed653246cdd53ae4694538c5f1a731c4870ee8f554c20949146cd46b18b05cd
+proof_sha256=c1da22dbb7952a38a29a8d4e135700b96b3f915b270043955ab70b2ef40e8033
+ 
+other-coin prove_seconds 1.3249 return 0
+prove ok proof_bytes=74661926 rounds=219 word_and=21096 ms_including_proof_io=1311.08
+ 
+other-coin replay return 0 proof_bytes 74661926
+standalone verifier directory contains only: proof.bin, public.bin, zkprove
+verify ok proof_bytes=74661926 rounds=219 word_and=21096 ms_including_proof_io=754.015
+accepted_original_statement=true
+rejected_changed_public_destination=true
+public_statement_sha256=f36370d65df62661b8c9991f0d027d574a0ec424529f7bca977b142b0462b95e
+proof_sha256=8c3763fa6aa8523f5849e85a8c2eaa47b2ad66055ec87f0eb64d3e138c38ff41
+ 
+three_independent_proofs_verified=true same_coin_changed_root_context_stable_nullifier=true distinct_coin_same_recipient_distinct_nullifier=true

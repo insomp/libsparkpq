@@ -1,0 +1,6 @@
+standalone verifier directory contains only: proof.bin, public.bin, zkprove
+verify ok proof_bytes=74661926 rounds=219 word_and=21096 ms_including_proof_io=1252.85
+accepted_original_statement=true
+rejected_changed_public_destination=true
+public_statement_sha256=c17c83cb760ee13e6fcdcb8f27c35ceaf83eeae27e96fa3a9ea13dedd1ed033a
+proof_sha256=5a9e9c2b4f20e5ee2831c03b5f58ff9689d971d5c56ca15fbb063fa9ea98379b

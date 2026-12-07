@@ -1,0 +1,4 @@
+p=65437, ord_128(p)=32, sqrt(-1)=[572, 64865], binary pair residues distinct in both factors
+ideal domain=2^2560, codomain=p^128, log2(codomain)=2047.720830
+ideal joint TV <= 0.5 * sqrt(p^128 / 2^2560) = 2^-257.139585
+real 256-bit seed: TV from uniform given setup and public address >= 1 - 2^-1791.720830

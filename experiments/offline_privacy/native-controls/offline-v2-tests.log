@@ -1,0 +1,2 @@
+PASS 278 offline addressing, SHAKE256 and exact circuit checks; circuit_bits=267635 equations=130035
+PASS genuine offline 64-member BLOOM proof bytes=655481 carrier_payload_bytes=706773 sign_ms=9097 verify_ms=1833

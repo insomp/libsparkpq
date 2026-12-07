@@ -1,0 +1,4 @@
+position 0 expected_root_matches=1 expected_KMAC256_matches=1 and_word_gates=21096 and_bit_gates=1350144
+position 1 expected_root_matches=1 expected_KMAC256_matches=1 and_word_gates=21096 and_bit_gates=1350144
+position 2 expected_root_matches=1 expected_KMAC256_matches=1 and_word_gates=21096 and_bit_gates=1350144
+position 3 expected_root_matches=1 expected_KMAC256_matches=1 and_word_gates=21096 and_bit_gates=1350144

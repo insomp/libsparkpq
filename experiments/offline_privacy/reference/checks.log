@@ -1,0 +1,15 @@
+PASS 2 recipients and 4 equal-amount, fixed-length mints from public addresses in separate processes
+PASS retained payer inputs reproduce every original mint byte for byte
+PASS ordinary provider-generated ML-KEM encapsulation round trip
+PASS fresh scan-only process recovers exactly intended openings
+PASS fresh scan-only process recovers exactly intended openings
+PASS incoming export contains only public address and decapsulation seed; full export adds nk
+PASS full view derives distinct 48-byte nullifiers for two payments
+PASS local secret-witness checker binds ownership, U, commitment, membership, amount and nullifier
+PASS full viewer identifies exactly the marked spent output
+PASS unrelated recipient fails the local opening relation
+PASS same coin and nullifier pass after cover reorder, root and fee change
+PASS distinct authenticated ordinals can carry an identical note commitment with distinct nullifiers
+PASS ledger fixture rejects duplicate outpoints
+PASS full-view data and unrelated ask do not open the owner anchor
+address_bytes=1265 mint_bytes=1205 incoming_export_bytes=1330 full_export_bytes=1363 nullifier_bytes=48 public_spend_proof=absent

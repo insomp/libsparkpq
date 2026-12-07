@@ -1,0 +1,4 @@
+prf_ids_checked=64 distinct_tags_observed=64
+members,proof_bytes,tag_bytes,wire_bytes,make_spend_ms,decode_verify_ms
+64,66318,64,66418,963.609,454.205
+offline_recovered=2 independent_spends_accepted=2 duplicate_paths_rejected=2
