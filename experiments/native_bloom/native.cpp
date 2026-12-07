@@ -120,6 +120,10 @@ ValueRelation value_relation(const Seed& seed,const PolyVec& H,const Poly& G,
 }
 }
 
+Seed funding_id(const Seed& chain,const Seed& txid,uint32_t vout){
+    require(nonzero(chain)&&nonzero(txid),"funding outpoint domain");
+    Bytes b{'P','Q','F',1};append(b,chain);append(b,txid);number(b,vout,4);return hash(b);
+}
 Suite::Suite(Seed setup_seed):seed_(setup_seed),base_(bloom::setup(bloom::make_params(1,0,true),setup_seed)){
     require(nonzero(seed_),"zero setup seed");
     bloom::Shake128 x(domain("FiroPQ/value-matrix/experimental/v1",seed_));

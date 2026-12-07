@@ -10,6 +10,8 @@ namespace sparkpq::native_bloom {
 using Bytes=std::vector<uint8_t>;
 using Seed=bloom::Seed;
 using Amount=uint64_t;
+// Host-authenticated outpoint identity, not a funding authorization.
+Seed funding_id(const Seed& chain,const Seed& txid,uint32_t output);
 using Coeffs=std::vector<uint16_t>;
 inline constexpr Amount MAX_AMOUNT=21000000ULL*100000000ULL;
 inline constexpr std::size_t R=24, MAX_ITEMS=2, MAX_RING=4096, MAX_COVER=2097152;

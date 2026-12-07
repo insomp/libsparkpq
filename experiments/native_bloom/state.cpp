@@ -81,9 +81,6 @@ Block decode(const Bytes& b){
     Block out;out.id=r.seed();out.parent=r.seed();out.height=r.num();auto n=r.num(1);check(n<=MAX_OPS,"operation count");
     for(size_t i=0;i<n;++i)out.ops.push_back(r.operation());check(r.off==b.size(),"trailing bytes");return out;
 }
-Seed funding_id(const Seed& chain,const Seed& txid,uint32_t vout){
-    Writer w;w.raw(Bytes{'P','Q','F',1});w.raw(chain);w.raw(txid);w.num(vout,4);return digest(w.b);
-}
 Journal::Journal(std::string filename,Suite suite,Seed chain,Seed genesis,std::map<Seed,Amount> funding):
  suite_(std::move(suite)),chain_(chain),genesis_(genesis),funding_(std::move(funding)){
     if(sqlite3_open_v2(filename.c_str(),&db_,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){if(db_)sqlite3_close(db_);throw std::runtime_error("open journal");}

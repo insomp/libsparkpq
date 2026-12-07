@@ -10,7 +10,7 @@ Block decode(const Bytes&);
 // Same outpoint has the same funding ID regardless of funding route.
 // Caller MUST authenticate the outpoint, amount, confirmation and ownership in
 // the host. This utility does not attest to any UTXO or Spark proof.
-Seed funding_id(const Seed& chain,const Seed& txid,uint32_t output);
+using sparkpq::native_bloom::funding_id;
 // In-memory staging + durable SQLite block journal. Single logical writer;
 // replays and verifies all persisted blocks from the pinned genesis fixture.
 // No live UTXOs, no persistent secrets, no consensus or network activation.
