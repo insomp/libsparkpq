@@ -18,3 +18,9 @@ The results directory contains public evidence. The script removes wallet secret
 * `frames/` contains signed public proof frames in the tested formats. `fixture/` contains the public data needed to reproduce verification and funding checks.
 
 The timings compare the tested implementation paths on one host. A four-proof sample cannot establish tail latency. The new representation uses the public verification computation to recover an omitted commitment polynomial. The reduced relation uses fewer witness polynomials to enforce exact rounding constraints. Formal security of the underlying experimental payment proof is a separate research question.
+
+## Measured results
+
+The full-scale measurements include complete proof and tag sizes, response byte counts, and verifier timing for each spend. The response diagnostic recodes the same signed coefficients. The commitment experiment signs fresh proofs for each rounding depth and reports the effect on the permitted opening error.
+
+[Full-scale results](measurements/2p24/README.md) · [Commitment rounding experiment](hint_ablation/README.md) · [Response encoding experiment](response_entropy/README.md)
