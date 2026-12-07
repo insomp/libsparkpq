@@ -1,16 +1,32 @@
 #!/usr/bin/env python3
 """Build-local experimental BLOOM extension. Does not publish upstream source."""
+import hashlib
+import json
 import pathlib
 import shutil
 import subprocess
 import sys
 
 PIN = "dc348a1d8eacd739b6afbba37bd535acd6138988aba8d5c23d03d01aaa0073d5"
-source, dest = map(lambda p: pathlib.Path(p).resolve(), sys.argv[1:])
-if subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()!=PIN:
-    raise SystemExit("wrong BLOOM revision")
+# The source API uses SHA-256 object IDs; ordinary GitHub Actions checkout
+# may expose a SHA-1 mirror revision. Pin exact reviewed source bytes instead.
+# A branch moving to different source content will fail closed.
+source = pathlib.Path(sys.argv[1]).resolve()
 if subprocess.check_output(["git","-C",str(source),"status","--porcelain"],text=True).strip():
     raise SystemExit("dirty upstream BLOOM checkout")
+pins = json.loads((pathlib.Path(__file__).parent / "upstream-sha256.json").read_text())
+for name, expected in pins.items():
+    path = source / name
+    if not path.is_file() or path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest()!=expected:
+        raise SystemExit("wrong pinned BLOOM source bytes: "+name)
+for directory in ("include","src","tests","bench"):
+    for path in (source / directory).rglob("*"):
+        if path.is_symlink() or (path.is_file() and path.relative_to(source).as_posix() not in pins):
+            raise SystemExit("unexpected upstream build input: "+str(path))
+print("Verified all 11 upstream build inputs against reviewed source SHA256 manifest")
+if sys.argv[2] == "--check":
+    raise SystemExit(0)
+dest = pathlib.Path(sys.argv[2]).resolve()
 dest.mkdir(parents=True,exist_ok=True)
 for name in ("include/bloom/arith.h","include/bloom/lrs.h","include/bloom/shake.h","src/arith.cpp","src/lrs.cpp","src/shake.cpp"):
     target=dest/name

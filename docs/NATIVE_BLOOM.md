@@ -19,7 +19,7 @@ For each value, let w=v-1, t=MAX_AMOUNT-v. Prove w+t=MAX_AMOUNT-1 using binary a
 Both proofs bind the same common message including chain, setup seed, anchor, authenticated ordered cover window, input tags and refreshed commitments, outputs, notes, fee and transparent scripts. The membership proof independently binds its augmented ring. A successful spend requires both proof verifications. Proof bytes excluded to avoid circularity. Conditional on the binding of the commitment to value bits and knowledge soundness of the extended BLOOM proofs, spending one coin while claiming another value would require breaking one of those properties. This is a design argument, not a formal proof, QROM result or security level.
 
 ## Build
-Clone the upstream repo and checkout the exact pinned commit. In libsparkpq:
+Clone the upstream repo. The preparation script verifies SHA-256 of all 11 reviewed build inputs against upstream-sha256.json; it refuses changed source contents. The API's reviewed revision is SHA-256, while the Git checkout may use a different Git object format. A matching source manifest is the build gate. In libsparkpq:
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_TESTS=ON -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BLOOM_SOURCE_DIR=/absolute/path/to/bloom-lrs
 cmake --build build --parallel 2

@@ -25,6 +25,14 @@ int main(){try{
     check(bloom::verify(pp,original,digest,message,sig));
     check(!bloom::verify(pp,original,digest,Bytes{3},sig));
     auto sig2=bloom::sign(pp,original,digest,7,key.sk,Bytes{4},seed(5));check(bloom::link(sig,sig2));
+    auto custom=pp;custom.experimental=true;
+    custom.extra.push_back({{{0,1}},uint16_t(key.sk.s[0])});
+    auto true_eq=bloom::sign(custom,original,digest,7,key.sk,message,seed(6));
+    check(bloom::verify(custom,original,digest,message,true_eq));
+    custom.extra[0].rhs=uint16_t(1-key.sk.s[0]);
+    // Bypass wallet relation checks: raw prover on a false added equation.
+    auto false_eq=bloom::sign(custom,original,digest,7,key.sk,message,seed(7));
+    check(!bloom::verify(custom,original,digest,message,false_eq));
     std::cout<<"PASS original BLOOM LRS, signature "<<sig.size()<<" bytes"<<std::endl;
 
     Suite s(seed(10));std::vector<Owned> owners;std::map<Seed,Amount> funding;
@@ -96,6 +104,17 @@ int main(){try{
     check(redeem.inputs[0].tag==spend.inputs[0].tag);
     check(pool.connect({seed(24),pool.tip(),2,{redeem}})==Result::Ok);
     check(pool.outstanding()==liability-owners[0].opening.amount);
+    // Direct 512-key cryptographic regression of the actual recursion kernel.
+    auto large=pool.ring();
+    for(unsigned i=64;i<512;++i)large.push_back(s.coin(1+i,seed(2000+i),seed(3000+i),Bytes{7}).coin);
+    auto bigowner=s.coin(1234567890ULL,seed(100),seed(200),Bytes{9,0});
+    auto bigfresh=s.blind(bigowner.opening.amount,seed(700));
+    Input big{s.tag(bigowner.secret),s.commit(bigfresh),{}};
+    Bytes bigmsg{1,7,9};big.proof=s.sign_member(large,{0,bigowner,bigfresh},big,bigmsg,seed(701));
+    check(s.verify_member(large,big,bigmsg));
+    check(big.tag==spend.inputs[0].tag);
+    auto moved=large;std::swap(moved[0],moved[1]);check(!s.verify_member(moved,big,bigmsg));
+    std::cout<<"PASS 512-member augmented recursion proof "<<big.proof.size()<<" bytes"<<std::endl;
     std::cout<<"PASS "<<checks<<" checks, real research proof bytes: member="<<spend.inputs[0].proof.size()
              <<" balance="<<spend.value_proof.size()<<" total elapsed_ms="
              <<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count()<<std::endl;
