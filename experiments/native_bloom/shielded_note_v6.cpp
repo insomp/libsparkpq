@@ -40,6 +40,18 @@ values::Blind bootstrap_blind(const Seed& chain,const FundedCoin& note,uint8_t a
     bloom::Shake256(input).squeeze(result);
     return result;
 }
+bool verify_bootstrap_note(const Seed& chain,const FundedCoin& note,uint8_t asset,uint64_t amount) noexcept {
+    if(asset>=3 || amount==0)return false;
+    try {
+        validate_shielded_note(note);
+        const auto expected=values::commit({asset,amount,bootstrap_blind(chain,note,asset)});
+        for(size_t i=0;i<note.coin.commitment.size();++i) {
+            const auto word=uint16_t(expected[2*i])|(uint32_t(expected[2*i+1])<<8);
+            if(note.coin.commitment[i]!=word)return false;
+        }
+        return true;
+    }catch(const std::exception&){return false;}
+}
 Bytes encode_shielded_note(const FundedCoin& f) {
     validate_shielded_note(f);
     Bytes bytes(magic.begin(),magic.end());

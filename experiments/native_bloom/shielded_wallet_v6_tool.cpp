@@ -130,6 +130,10 @@ int run(int argc,char** argv){
         auto p=vw::pay(suite,a,uint8_t(asset),number(argv[5]),mode=="issue",Bytes(memo.begin(),memo.end()));
         auto priv=vw::encode_shielded_opening(p.opening);save(argv[7],priv);clean(priv);
         try{save(argv[6],vw::encode_shielded_note(p.note),0644);}catch(...){fs::remove(argv[7]);throw;}
+    }else if(mode=="verify-issuance" && argc==6){
+        const auto note=vw::decode_shielded_note(load(argv[3],vw::shielded_note_bytes));
+        const auto asset=number(argv[4]);check(asset<3,"asset must be 0..2");
+        check(vw::verify_bootstrap_note(chain,note,uint8_t(asset),number(argv[5])),"bootstrap commitment mismatch");
     }else if(mode=="open" && argc==6){
         auto wallet=vw::load_wallet(suite,chain,argv[3]);
         auto note=vw::decode_shielded_note(load(argv[4],vw::shielded_note_bytes));
@@ -149,7 +153,7 @@ int run(int argc,char** argv){
             for(auto x:packed){tag+=hex[x>>4];tag+=hex[x&15];}
         }
         print_receipt(*r,tag);
-    }else throw std::invalid_argument("expected init, address, pay, issue, open, export-ivk, export-fvk or scan");
+    }else throw std::invalid_argument("expected init, address, pay, issue, verify-issuance, open, export-ivk, export-fvk or scan");
     return 0;
 }
 }

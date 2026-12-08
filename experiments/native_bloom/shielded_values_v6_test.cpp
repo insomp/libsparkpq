@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 // Exercise the actual verifier with fresh BLOOM proofs for invalid witnesses.
@@ -39,6 +40,16 @@ int main() try {
     const auto cm=commitments(o);
     auto proof=prove_balance(intent,fee,cm,o,fresh());
     check(verify_balance(intent,fee,cm,proof),"valid balance");
+    auto wide=o;
+    constexpr uint64_t max=std::numeric_limits<uint64_t>::max();
+    wide[0].amount=1'234'567; wide[3].amount=wide[0].amount-fee;
+    wide[1].amount=max; wide[4].amount=1; wide[5].amount=max-1;
+    wide[2].amount=(uint64_t{1}<<63)+13; wide[6].amount=wide[2].amount;
+    const auto wide_cm=commitments(wide);
+    auto wide_proof=prove_balance(intent,fee,wide_cm,wide,fresh());
+    check(verify_balance(intent,fee,wide_cm,wide_proof),"independent 64-bit asset balances");
+    --wide[6].amount;
+    check(!verify_balance(intent,fee,commitments(wide),wide_proof),"one-atom change in high-bit balance");
     check(!verify_balance(intent,fee+1,cm,proof),"wrong fee");
     check(!verify_balance(fresh(),fee,cm,proof),"other transaction");
     auto altered=cm;

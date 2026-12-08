@@ -35,6 +35,15 @@ Writers serialize updates with a wallet-directory lock, flush a new file, atomic
 
 ## Reproduction
 
+The v6 wallet accepts bootstrap amounts from 1 through 18,446,744,073,709,551,615 in each asset’s smallest unit. The host applies its own funding and native money-range checks. For example, issue a note for 100,000,001 test USDC atoms and check its commitment from public data:
+
+```sh
+sparkpq_shielded_wallet_v6_tool issue "$chain" address-7.bin 1 100000001 issued.bin private-opening.bin
+sparkpq_shielded_wallet_v6_tool verify-issuance "$chain" issued.bin 1 100000001
+```
+
+Verification checks both commitment rows against the claimed asset, amount and chain-bound issuance blind. The same check accepts historical v6 bootstrap denominations. Ordinary shielded payments continue to use private blinding.
+
 With the native experiment and PQ wallet enabled, run the CTest targets below. The wallet test checks the boundary address, all asset labels, receipt recovery, both viewing capabilities, unique bootstrap owners, one-time payment keys, wrong-wallet rejection and altered KEM ciphertext, view tag, AEAD, owner and commitment rows.
 
 ```sh

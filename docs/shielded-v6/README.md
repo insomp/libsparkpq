@@ -1,6 +1,6 @@
 # Diversified two-of-three shielded payments
 
-The v6 regtest suite transfers native FIRO, test USDC and test USDT in a single payment. The proof opens three hidden notes and four encrypted outputs. Two separately launched signers approve the same intent. The verifier checks a separate integer balance for each asset and charges the public fee to native FIRO. The two tokens are fixed, six-decimal regtest assets. Native FIRO uses eight decimal places.
+The v6 regtest suite transfers native FIRO, test USDC and test USDT in a single payment. The proof opens three hidden notes and four encrypted outputs. Two separately launched signers approve the same intent. The verifier checks a separate integer balance for each asset and charges the public fee to native FIRO. Amounts are selectable in units of 0.000001 for either regtest token. Native FIRO uses eight decimal places.
 
 [Research paper](paper.pdf) · [Editable LaTeX](paper.tex) · [Full-scale measurements](scale.md) · [Wallet and wire details](wallet.md)
 
@@ -11,7 +11,7 @@ The v6 regtest suite transfers native FIRO, test USDC and test USDT in a single 
 - The ownership image and both rows of the 256-byte value commitment bind the same 16 binary blinding polynomials. The committed note includes a hidden single asset selector and a 64-bit amount. The value argument checks both rows of each refreshed input and each encrypted output.
 - One frame carries three input-membership proofs and the value and device responses to a common challenge. The prior v5 format uses a separate consensus carrier. Each has its own version and immutable parser.
 
-The public issuance amounts in the isolated regtest are 1.00 FIRO, 100 test USDC and 80 test USDT. The two-node test covers offline receipts to two indexed addresses, a return payment to the original recipient, an alternative signer pair spending already-consumed notes at the live root, per-asset controls and a reorganization. The capacity of an on-chain carrier is 63 historical notes.
+The issuer supplies the positive integer amounts for the three public funding notes in atomic units. Both validators check each typed commitment against the declared amount. The 1 FIRO, 100 test USDC and 80 test USDT amounts in the historical measurements were required by the original funding format. Existing histories keep their original balances and can use the same shielded transfer proof. The two-node test covers offline receipts to two indexed addresses, a return payment to the original recipient, an alternative signer pair spending already-consumed notes at the live root, per-asset controls and a reorganization. The capacity of an on-chain carrier is 63 historical notes.
 
 ## Reproduce
 

@@ -2,6 +2,7 @@
 #include "shielded_member_v6.hpp"
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace v=sparkpq::shielded::v6;
@@ -32,6 +33,7 @@ int main()try {
     try{(void)w::address(suite,iv.incoming,w::address_limit);throw std::runtime_error("address cap ignored");}
     catch(const std::invalid_argument&){}
     std::array<n::Coeffs,3> bootstrap_owners{};
+    const std::array<uint64_t,3> variable_amounts{1,100'000'001,std::numeric_limits<uint64_t>::max()};
     for(uint8_t i=0;i<3;++i){
         const auto& address=i==1 ? last:first;
         auto sent=w::pay(suite,address,i,40+i,false,{'a','b'});
@@ -61,7 +63,27 @@ int main()try {
         auto bo=w::pay(suite,first,i,i==2 ? 80'000'000 : 100'000'000,true);
         check(bo.opening.blind==w::bootstrap_blind(chain,bo.note,i) && w::scan(suite,iv.incoming,bo.note),
               "publicly authenticated issuance blinding");
+        check(w::verify_bootstrap_note(chain,bo.note,i,bo.opening.amount),"historical issuance amount");
         bootstrap_owners[i]=bo.note.coin.key;
+        const auto amount=variable_amounts[i];
+        const auto variable=w::pay(suite,address,i,amount,true);
+        const auto issued=w::decode_shielded_note(w::encode_shielded_note(variable.note));
+        const auto receipt=w::scan(suite,iv.incoming,issued);
+        check(receipt && receipt->opening.asset==i && receipt->opening.amount==amount &&
+              receipt->opening.blind==variable.opening.blind,"variable issuance receipt");
+        check(w::verify_bootstrap_note(chain,issued,i,amount),"variable issuance public commitment");
+        const auto different=amount==1 ? amount+1 : amount-1;
+        check(!w::verify_bootstrap_note(chain,issued,i,different) &&
+              !w::verify_bootstrap_note(chain,issued,(i+1)%3,amount) &&
+              !w::verify_bootstrap_note(n::Seed{23},issued,i,amount),"wrong public issuance terms");
+        for(size_t row=0;row<v::values::commitment_rows;++row){
+            auto changed=issued;
+            changed.coin.commitment[row*bloom::D]=(changed.coin.commitment[row*bloom::D]+1)%bloom::P;
+            check(!w::verify_bootstrap_note(chain,changed,i,amount),"changed public issuance row");
+        }
+        check(!w::verify_bootstrap_note(chain,note,i,sent.opening.amount),"ordinary payment used as public issuance");
+        check(!w::verify_bootstrap_note(chain,issued,i,0) && !w::verify_bootstrap_note(chain,issued,3,amount),
+              "invalid public issuance amount or asset");
         check(!w::scan(suite,other.view.incoming,note),"wrong shared z accepted");
         for(size_t offset : {size_t(0),w::kem_bytes,w::kem_bytes+1,note.coin.note.size()-1}){
             auto broken=note;broken.coin.note[offset]^=1;
@@ -76,6 +98,10 @@ int main()try {
     }
     check(bootstrap_owners[0]!=bootstrap_owners[1] && bootstrap_owners[2]!=bootstrap_owners[0] &&
           bootstrap_owners[1]!=bootstrap_owners[2],"linkable bootstrap owner keys");
+    try{(void)w::pay(suite,first,0,0,true);throw std::runtime_error("zero issuance accepted");}
+    catch(const std::invalid_argument&){}
+    auto zero=w::pay(suite,first,0,0);
+    check(w::scan(suite,iv.incoming,zero.note).has_value(),"zero ordinary transfer output");
     std::cout<<"PASS diversified v6 two-view-tier receipts and spend witnesses\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

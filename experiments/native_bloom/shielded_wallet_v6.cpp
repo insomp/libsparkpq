@@ -119,7 +119,7 @@ values::Blind payment_blind(const Seed& chain,const Seed& m) {
 }
 void check_terms(uint8_t asset,uint64_t amount,bool issuance){
     require(asset<3,"asset code");
-    if(issuance)require(amount==(asset==2?80'000'000:100'000'000),"bootstrap denomination");
+    if(issuance)require(amount>0,"bootstrap amount must be positive");
 }
 } // namespace
 
