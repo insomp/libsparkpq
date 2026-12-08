@@ -1,14 +1,25 @@
 name: libsparkpq research CI
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Run the Linux build and sanitizers only
+        required: false
+        type: boolean
+        default: false
 jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.linux_only == true &&
+          '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: >-
       ${{ fromJSON(matrix.os == 'ubuntu-latest' &&
       github.repository == 'insomp/libsparkpq' && github.event.repository.private == true &&
-      github.ref == 'refs/heads/research/packed-joint-threshold' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/packed-joint-threshold') &&
       ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch') &&
       vars.RESEARCH_RUNNER_ENABLED == 'true' &&
       format('["self-hosted","linux","x64","libsparkpq-research-linux","research-run-{0}-{1}"]', github.run_id, github.run_attempt) || toJSON(matrix.os)) }}
@@ -23,7 +34,7 @@ jobs:
   sanitizers:
     runs-on: >-
       ${{ fromJSON(github.repository == 'insomp/libsparkpq' && github.event.repository.private == true &&
-      github.ref == 'refs/heads/research/packed-joint-threshold' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/packed-joint-threshold') &&
       ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch') &&
       vars.RESEARCH_RUNNER_ENABLED == 'true' &&
       format('["self-hosted","linux","x64","libsparkpq-research-linux","research-run-{0}-{1}"]', github.run_id, github.run_attempt) || '"ubuntu-latest"') }}
