@@ -1,0 +1,134 @@
+{
+  "source_revision": "ef8049057a91af243dcd6a16ee65d738edea8fdd",
+  "reproduce_command": "ctest --test-dir v6-final-build --output-on-failure -j2",
+  "test_count": 25,
+  "failed": 0,
+  "run_elapsed_s": 41.57,
+  "results": [
+    {
+      "test": "sparkpq_shielded_transfer_binding_tests",
+      "result": "passed",
+      "elapsed_s": 9.38
+    },
+    {
+      "test": "sparkpq_native_bloom_tests",
+      "result": "passed",
+      "elapsed_s": 6.0
+    },
+    {
+      "test": "sparkpq_bloom_wallet_tests",
+      "result": "passed",
+      "elapsed_s": 5.98
+    },
+    {
+      "test": "sparkpq_threshold_member_tests",
+      "result": "passed",
+      "elapsed_s": 24.79
+    },
+    {
+      "test": "sparkpq_shielded_member_tests",
+      "result": "passed",
+      "elapsed_s": 4.56
+    },
+    {
+      "test": "sparkpq_threshold_packed_tests",
+      "result": "passed",
+      "elapsed_s": 4.33
+    },
+    {
+      "test": "sparkpq_bloom_carrier_tests",
+      "result": "passed",
+      "elapsed_s": 4.54
+    },
+    {
+      "test": "sparkpq_shielded_member_v6_tests",
+      "result": "passed",
+      "elapsed_s": 3.38
+    },
+    {
+      "test": "sparkpq_joint_disclosed_funded_tests",
+      "result": "passed",
+      "elapsed_s": 2.4
+    },
+    {
+      "test": "sparkpq_shielded_values_tests",
+      "result": "passed",
+      "elapsed_s": 1.89
+    },
+    {
+      "test": "sparkpq_shielded_transfer_v6_binding_tests",
+      "result": "passed",
+      "elapsed_s": 7.64
+    },
+    {
+      "test": "sparkpq_shielded_scale_v6_tests",
+      "result": "passed",
+      "elapsed_s": 1.93
+    },
+    {
+      "test": "sparkpq_shielded_issued_v6_tests",
+      "result": "passed",
+      "elapsed_s": 1.4
+    },
+    {
+      "test": "sparkpq_shielded_scale_tests",
+      "result": "passed",
+      "elapsed_s": 1.25
+    },
+    {
+      "test": "sparkpq_distinct_bench_tests",
+      "result": "passed",
+      "elapsed_s": 0.6
+    },
+    {
+      "test": "sparkpq_periodic_bench_tests",
+      "result": "passed",
+      "elapsed_s": 0.33
+    },
+    {
+      "test": "sparkpq_joint_challenge_tests",
+      "result": "passed",
+      "elapsed_s": 0.33
+    },
+    {
+      "test": "sparkpq_bloom_offline_tests",
+      "result": "passed",
+      "elapsed_s": 0.25
+    },
+    {
+      "test": "sparkpq_threshold_wallet_tests",
+      "result": "passed",
+      "elapsed_s": 0.07
+    },
+    {
+      "test": "sparkpq_shielded_wallet_tests",
+      "result": "passed",
+      "elapsed_s": 0.04
+    },
+    {
+      "test": "sparkpq_shielded_wallet_v6_tests",
+      "result": "passed",
+      "elapsed_s": 0.08
+    },
+    {
+      "test": "sparkpq_diversified_kyber_tests",
+      "result": "passed",
+      "elapsed_s": 0.02
+    },
+    {
+      "test": "sparkpq_threshold_wire_tests",
+      "result": "passed",
+      "elapsed_s": 0.01
+    },
+    {
+      "test": "sparkpq_packed_wire_tests",
+      "result": "passed",
+      "elapsed_s": 0.0
+    },
+    {
+      "test": "sparkpq_shielded_values_v6_tests",
+      "result": "passed",
+      "elapsed_s": 1.58
+    }
+  ]
+}
