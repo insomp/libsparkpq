@@ -1,0 +1,73 @@
+#include "shielded_wallet_v6.hpp"
+#include "shielded_member_v6.hpp"
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+
+namespace v=sparkpq::shielded::v6;
+namespace w=v::wallet;
+namespace n=sparkpq::native_bloom;
+void check(bool ok,const char* what){if(!ok)throw std::runtime_error(what);}
+int main()try {
+    n::Seed chain{17},root{64};n::OfflineSuite suite(w::shielded_wallet_domain(chain));
+    n::threshold::Policy roles;
+    for(size_t j=0;j<3;++j)roles[j]=suite.master(n::Seed{uint8_t(70+j)}).pk;
+    auto keys=w::derive(suite,chain,root,roles),other=w::derive(suite,chain,n::Seed{99},roles);
+    auto iv=w::decode_view(w::encode_view(keys.view.incoming));
+    auto full=w::decode_view(w::encode_view(keys.view.incoming,&keys.view.nk));
+    check(!iv.nk && full.nk==keys.view.nk,"incoming and full view-key tiers");
+    auto first=w::address(suite,iv.incoming,0),last=w::address(suite,iv.incoming,w::address_limit-1);
+    check(first.d!=last.d && first.t!=last.t && first.Q!=last.Q,"diversified owner and Kyber keys");
+    for(size_t j=0;j<3;++j)check(first.roles[j]!=last.roles[j] && first.roles[j]!=roles[j],
+                                   "stable signer role exposed in descriptor");
+    check(w::encode_address(first)==w::encode_address(w::decode_address(w::encode_address(first))),"descriptor codec");
+    try{(void)w::address(suite,iv.incoming,w::address_limit);throw std::runtime_error("address cap ignored");}
+    catch(const std::invalid_argument&){}
+    std::array<n::Coeffs,3> bootstrap_owners{};
+    for(uint8_t i=0;i<3;++i){
+        const auto& address=i==1 ? last:first;
+        auto sent=w::pay(suite,address,i,40+i,false,{'a','b'});
+        auto repeated=w::pay(suite,address,i,40+i);
+        check(sent.opening.blind!=repeated.opening.blind && sent.note.coin.key!=repeated.note.coin.key &&
+                sent.note.coin.commitment!=repeated.note.coin.commitment,"fresh shared note blinding");
+        auto wire=w::encode_shielded_note(sent.note);
+        check(wire.size()==2447,"v6 note width");
+        auto note=w::decode_shielded_note(wire);
+        auto received=w::scan(suite,iv.incoming,note);
+        check(received && received->index==(i==1 ? w::address_limit-1 :0) && received->memo==v::Bytes({'a','b'}),
+              "single incoming view key failed diversified receipt or memo");
+        check(w::encode_shielded_opening(sent.opening)==w::encode_shielded_opening(received->opening),
+              "opening mismatch");
+        auto q=v::owner::master_image(suite,keys.spending,keys.view.nk);
+        auto qi=v::owner::address_image(suite,q,received->delta);
+        check(qi==address.Q && v::owner::note_image(suite,qi,received->opening.blind)==note.coin.key,
+              "recovered ownership witness");
+        for(size_t j=0;j<3;++j){
+            auto role=suite.diversify(roles[j],received->address_masks[j]);
+            check(role==address.roles[j] && suite.diversify(role,received->masks[j])==note.roles[j],
+                  "recovered address and note masks");
+        }
+        auto fv_receipt=w::scan(suite,full.incoming,note);
+        check(fv_receipt && v::member::tag(suite,note,*full.nk)==v::member::tag(suite,note,keys.view.nk),
+              "full viewer spent-tag reconstruction");
+        auto bo=w::pay(suite,first,i,i==2 ? 80'000'000 : 100'000'000,true);
+        check(bo.opening.blind==w::bootstrap_blind(chain,bo.note,i) && w::scan(suite,iv.incoming,bo.note),
+              "publicly authenticated issuance blinding");
+        bootstrap_owners[i]=bo.note.coin.key;
+        check(!w::scan(suite,other.view.incoming,note),"wrong shared z accepted");
+        for(size_t offset : {size_t(0),w::kem_bytes,w::kem_bytes+1,note.coin.note.size()-1}){
+            auto broken=note;broken.coin.note[offset]^=1;
+            check(!w::scan(suite,iv.incoming,broken),"damaged receipt accepted");
+        }
+        for(size_t j=0;j<2;++j){
+            auto broken=note;broken.coin.commitment[j*bloom::D]^=1;
+            check(!w::scan(suite,iv.incoming,broken),"modified commitment row accepted");
+        }
+        auto changed=note;changed.coin.key[0]^=1;
+        check(!w::scan(suite,iv.incoming,changed),"modified owner accepted");
+    }
+    check(bootstrap_owners[0]!=bootstrap_owners[1] && bootstrap_owners[2]!=bootstrap_owners[0] &&
+          bootstrap_owners[1]!=bootstrap_owners[2],"linkable bootstrap owner keys");
+    std::cout<<"PASS diversified v6 two-view-tier receipts and spend witnesses\n";
+    return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

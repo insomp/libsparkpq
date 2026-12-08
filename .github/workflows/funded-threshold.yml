@@ -34,7 +34,8 @@ jobs:
       - name: Test shielded assets and independent signers
         run: |
           cmake --build build --parallel 2 --target sparkpq_shielded_values_tests sparkpq_shielded_member_tests sparkpq_shielded_wallet_tests sparkpq_shielded_scale_tests sparkpq_shielded_wallet_tool sparkpq_shielded_transfer_tool
-          ctest --test-dir build --output-on-failure -R '^sparkpq_shielded_' --no-tests=error
+          cmake --build build --parallel 2 --target sparkpq_shielded_values_v6_tests sparkpq_shielded_member_v6_tests sparkpq_shielded_wallet_v6_tests sparkpq_shielded_scale_v6_tests sparkpq_shielded_transfer_v6_tool sparkpq_shielded_wallet_v6_tool sparkpq_diversified_kyber_tests
+          ctest --test-dir build --output-on-failure -R '^sparkpq_(shielded_|diversified_kyber)' --no-tests=error
       - name: Run packed funded and periodic size benchmarks
         run: |
           for k in 0 6; do

@@ -58,7 +58,12 @@ def exercise(directory, wallet_tool, transfer_tool):
 
     # Parse exactly the public S3T1 framing to exercise component reordering.
     def fields(data):
-        prefix_bytes = 4+8 + 3*(64+128) + 2*256 + 4*2473
+        if data[:4] == b"S3T2":
+            prefix_bytes = 4+8 + 3*(48+256) + 2*256 + 4*(outputs/"output-0.bin").stat().st_size
+        elif data[:4] == b"S3T1":
+            prefix_bytes = 4+8 + 3*(64+128) + 2*256 + 4*2473
+        else:
+            raise ValueError("unknown shielded frame version")
         offset = prefix_bytes
         def field():
             nonlocal offset
