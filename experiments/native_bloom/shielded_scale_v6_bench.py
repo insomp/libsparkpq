@@ -36,6 +36,16 @@ def field_sizes(frame, output_notes, version=6):
     return result
 
 
+def binary_hashes(tools):
+    hashes = {}
+    for tool in tools:
+        content = tool.read_bytes()
+        if not content:
+            raise ValueError(f"empty executable: {tool}")
+        hashes[tool.name] = hashlib.sha256(content).hexdigest()
+    return hashes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", required=True, type=Path)
@@ -72,6 +82,7 @@ def main():
                       "output_atoms": [amount for _, amount in output_terms]}
     if args.result.exists():
         parser.error("result file already exists")
+    data["binary_sha256"] = binary_hashes((wallet, transfer))
 
     def run(*argv, timed=None, expected_error=None):
         start = time.perf_counter()
@@ -113,9 +124,6 @@ def main():
                 run(wallet, "address", chain, recipient, 7, child)
                 destinations = [primary, child, address, primary]
                 data["issuance_checks"] = []
-                data["binary_sha256"] = {
-                    tool.name: hashlib.sha256(tool.read_bytes()).hexdigest() for tool in (wallet, transfer)
-                }
             for asset, amount in enumerate(funding):
                 note = ledger/f"note-{asset}.bin"
                 run(wallet, "issue", chain, address, asset, amount, note, tmp/f"iw-{asset}")
@@ -172,6 +180,8 @@ def main():
                 if data["verify_output"].get(key) != value:
                     raise ValueError(f"shared verifier counter {key} must be {value}")
         data["fresh_process_verified"] = True
+        if data["binary_sha256"] != binary_hashes((wallet, transfer)):
+            raise RuntimeError("benchmark executable changed during the run")
         with args.result.open("x") as result:
             result.write(json.dumps(data, indent=2)+"\n")
         print(json.dumps(data, indent=2),flush=True)

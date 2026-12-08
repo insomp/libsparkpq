@@ -1,0 +1,141 @@
+{
+  "suite": "S3T3",
+  "membership_rows": 16,
+  "Hc_rows": 8,
+  "population_workers": 4,
+  "headers": 16777216,
+  "wallet_issued_notes": 3,
+  "derived_headers": 16777213,
+  "pair_columns": 134217728,
+  "target_bytes": 20480,
+  "amounts": {
+    "asset_order": [
+      "FIRO",
+      "test USDC",
+      "test USDT"
+    ],
+    "decimals": [
+      8,
+      6,
+      6
+    ],
+    "input_atoms": [
+      123456789,
+      123456789,
+      7000013
+    ],
+    "native_fee_atoms": 1000000,
+    "output_asset_ids": [
+      0,
+      1,
+      1,
+      2
+    ],
+    "output_atoms": [
+      122456789,
+      123456788,
+      1,
+      7000013
+    ]
+  },
+  "issuance_checks": [
+    {
+      "asset_id": 0,
+      "verified_atoms": 123456789,
+      "rejected_atoms": 123456790,
+      "reason": "bootstrap commitment mismatch"
+    },
+    {
+      "asset_id": 1,
+      "verified_atoms": 123456789,
+      "rejected_atoms": 123456790,
+      "reason": "bootstrap commitment mismatch"
+    },
+    {
+      "asset_id": 2,
+      "verified_atoms": 7000013,
+      "rejected_atoms": 7000014,
+      "reason": "bootstrap commitment mismatch"
+    }
+  ],
+  "binary_sha256": {
+    "sparkpq_shielded_wallet_v6_tool": "6311b3b44716448407cbbb769bcc10407ce2e555f8e7f2c7dcf2eaa0b295fcc7",
+    "sparkpq_shielded_transfer_v7_tool": "4188be35d690e7b7abee44252a69c41eb15b2d318b7f9fc472b57edb7271446e"
+  },
+  "draft": {
+    "elapsed_s": 26.349366635997285,
+    "peak_rss_kib": 794748,
+    "cpu_user_s": 81.21529,
+    "cpu_sys_s": 2.281099
+  },
+  "sign": {
+    "elapsed_s": 418.65336955199746,
+    "peak_rss_kib": 2463244,
+    "cpu_user_s": 1502.818562,
+    "cpu_sys_s": 23.963516
+  },
+  "sign_output": {
+    "frame_bytes": 292695,
+    "proof_body_bytes": 281455,
+    "membership_body_bytes": 197768,
+    "value_body_bytes": 35642,
+    "approval_body_bytes": 48013,
+    "joint_attempts": 14,
+    "joint_ms": 396170,
+    "shared_first_passes": 14,
+    "shared_fold_levels": 98,
+    "shared_first_columns": 1879048192
+  },
+  "frame_sha256": "0fcf389b0e6fabb30f8f6f7566a2938632dee820e2c9d45a087d26927b2b8a70",
+  "field_bytes": {
+    "shared_membership": 197768,
+    "common_challenge": 32,
+    "value": 35642,
+    "device_0": 24010,
+    "device_1": 24003
+  },
+  "proof_over_target_bytes": 260975,
+  "frame_over_target_bytes": 272215,
+  "serialized_proof_bytes": 281471,
+  "serialized_proof_over_target_bytes": 260991,
+  "recovered_outputs": [
+    {
+      "wallet": "recipient",
+      "address_index": 0,
+      "asset": 0,
+      "amount": 122456789
+    },
+    {
+      "wallet": "recipient",
+      "address_index": 7,
+      "asset": 1,
+      "amount": 123456788
+    },
+    {
+      "wallet": "sender",
+      "address_index": 0,
+      "asset": 1,
+      "amount": 1
+    },
+    {
+      "wallet": "recipient",
+      "address_index": 0,
+      "asset": 2,
+      "amount": 7000013
+    }
+  ],
+  "verify": {
+    "elapsed_s": 55.25930279399836,
+    "peak_rss_kib": 2441320,
+    "cpu_user_s": 181.407854,
+    "cpu_sys_s": 4.9515519999999995
+  },
+  "verify_output": {
+    "population_ms": 23533.6,
+    "verify_ms": 31709.6,
+    "shared_first_passes": 1,
+    "shared_fold_levels": 7,
+    "shared_first_columns": 134217728
+  },
+  "fresh_process_verified": true
+}

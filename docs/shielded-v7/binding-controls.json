@@ -1,0 +1,40 @@
+{
+  "suite": "S3T3",
+  "v7_pairs_verified": [
+    "AB",
+    "AC"
+  ],
+  "wallet_headers": 9,
+  "two_device_intents_reviewed": true,
+  "matching_nullifiers_in_v6_and_v7": [
+    "69d0501fda04a0866dd4a985df882088491e22187ce1f684d1005598214c658a095f605e06c120e1c6281815944752a2",
+    "a6645d21636d02f634d3b0319d0575e1304dd3517ee67298d8159015528d458211d7550527b724d0f41109c04dcf173a",
+    "c3800ee3327a0bea75094754246075c13176a5e010de5294cf91064e774e62e13da6922dd5891855913410184ac5688e"
+  ],
+  "rejected_controls": [
+    "one atom moved from USDC to USDT",
+    "one extra FIRO fee atom",
+    "same signer slot twice",
+    "only one signer approved",
+    "one signing key occupies both slots",
+    "changed chain root",
+    "changed funding outpoint",
+    "v7 payment passed to v6 verifier",
+    "v6 payment passed to v7 verifier",
+    "changed common challenge",
+    "one nullifier used twice",
+    "changed FIRO fee",
+    "changed second refreshed commitment row",
+    "changed second output commitment row",
+    "swapped public signer roles",
+    "swapped shared-fold input lanes",
+    "one shared-fold lane from another spend",
+    "other proof's membership body",
+    "other proof's value response",
+    "other pair's signer response",
+    "one signer response twice",
+    "swapped signer responses",
+    "trailing proof byte",
+    "v7 body relabeled as v6"
+  ]
+}

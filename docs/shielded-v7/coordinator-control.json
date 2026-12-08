@@ -1,0 +1,19 @@
+{
+  "profile": "S3T3",
+  "input_atoms": [
+    123456789,
+    123456789,
+    7000013
+  ],
+  "native_fee_atoms": 1000000,
+  "population": 8,
+  "release_signer_binary_sha256": "4188be35d690e7b7abee44252a69c41eb15b2d318b7f9fc472b57edb7271446e",
+  "coordinator_library_sha256": "6c3562054f0c81a4d3ec98067c20f7333a2fdb336a5b472b54fe0bc2916e274a",
+  "coordinator_launcher": "release transfer library, CLI test launcher selecting a signer proxy",
+  "fault": "high bit flipped in last byte of nonempty device-0 response; all other wire fields unchanged",
+  "mutated_replies_before_rejection": 7,
+  "checked_at": "coordinator before frame encoding and output",
+  "reason": "invalid shared payment response from signing round",
+  "returned_error": true,
+  "benchmark_completed": false
+}

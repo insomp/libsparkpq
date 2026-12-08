@@ -1,0 +1,139 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,amssymb,booktabs,array}
+\usepackage[a4paper,left=25mm,right=25mm,top=23mm,bottom=24mm]{geometry}
+\usepackage[font=small,labelfont=bf,labelsep=period,justification=raggedright,singlelinecheck=false]{caption}
+\usepackage{xcolor}
+\definecolor{ink}{HTML}{24465A}
+\usepackage[colorlinks=true,linkcolor=ink,citecolor=ink,urlcolor=ink]{hyperref}
+\hypersetup{pdftitle={A Shared Membership Fold for Two-of-Three Shielded Payments},pdfauthor={SparkPQ research discussion draft}}
+\newcommand{\nf}{\operatorname{nf}}
+\newcommand{\liburl}{https://github.com/insomp/libsparkpq}
+\newcommand{\firourl}{https://github.com/insomp/firopq}
+\setlength{\emergencystretch}{1em}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{2pt}
+\setlength{\textfloatsep}{9pt}
+\renewcommand{\arraystretch}{1.15}
+\raggedbottom
+\begin{document}
+\begin{center}
+{\LARGE\bfseries A Shared Membership Fold for\par Two-of-Three Shielded Payments\par}
+\vspace{6pt}
+{\large Variable amounts in FIRO, test USDC and test USDT}\par
+\vspace{5pt}
+SparkPQ research discussion draft\quad 8 December 2026
+\end{center}
+\begin{abstract}
+Three privately selected inputs in one anonymity set can share the linear work of verifying membership. We implement Reuben's common fold in a transaction that also requires two independent signing processes and balances each asset over the integers. With $2^{24}$ distinct note headers, a fresh process verified the complete payment in 55.26 seconds, compared with 114.71 seconds in the preceding three-proof experiment. The new prover needed 14 joint attempts and 418.65 seconds. The serialized proof was 281,471 bytes (274.87 KiB), exceeding the 20 KiB target by 260,991 bytes. Two independent regtest nodes confirmed payments to offline recipients and rejected fresh double spends across signer pairs and proof versions. These measurements characterize a research implementation with unresolved concrete soundness and privacy bounds.
+\end{abstract}
+
+\section{The payment and its witnesses}
+Reuben's PQ Spark protocol commits all inputs before drawing the challenge for each level of the membership recursion. Inputs referring to one set can then reuse its public fold. The original construction proves one wallet's spending key and one value balance. Our experiment preserves three separate input openings, two independent authorizing keys, and three asset balances while sharing the fold and the final challenge~\cite{reuben,library}.
+
+Each output has a two-row commitment to a hidden asset identifier and an unsigned 64-bit quantity. The recipient publishes diversified addresses before going offline. The output's ownership key and both commitment rows bind the same binary blinding vector. A separate nullifier key $nk$ enters the 48-byte packed tag through a public hash of the ownership key $P$ and commitment $C$. Every eligible signing pair spending the note produces the same tag~\cite{reuben,baseline}.
+\[
+\nf=\left\lfloor\bigl(\langle H_c(P,C),nk\rangle\bmod 65{,}437\bigr)/1{,}558\right\rfloor .
+\]
+The table gives one funded payment. FIRO has eight decimal places and the two test tokens have six. Public funding declares each input's amount. Ordinary shielded payments encrypt the recipient's asset and amount and expose the native fee.
+\begin{center}\small
+\begin{tabular}{@{}lrrrr@{}}\toprule
+Asset & Funded & Received & Sender change & Fee\\\midrule
+FIRO & 1.23456789 & 1.22456789 & 0 & 0.01000000\\
+Test USDC & 123.456789 & 123.456788 & 0.000001 & 0\\
+Test USDT & 7.000013 & 7.000013 & 0 & 0\\\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Single-key reference.}
+The published shared-key implementation fixes its set size at $2^{15}$. In a three-input, four-output control with identical numeric amounts and a single balance, it serialized 57,938 bytes. Eleven trials with one shared set had median proving and verification times of 287.82 and 64.67 ms. Using three distinct sets gave 497.81 and 112.87 ms at the same wire length. These timings used prebuilt sets and warmed keys. Both modes authorize one wallet and enforce one scalar balance~\cite{reuben}.
+
+\newpage
+\section{One public fold and one terminal challenge}
+Each historical note header contributes six ordered pairs of distinct signer roles plus two repeated columns for padding. Each column carries sixteen degree-64 polynomials. The input opening selects a funded note and two distinct authorized roles, opens the nullifier relation, and links the note to its refreshed commitment. The transcript binds the chain, previous root, funding outpoint, ordered history digest, fee, nullifiers, refreshed commitments, output notes and ephemeral signer keys~\cite{library}.
+
+\paragraph{Common recursion.}
+For input $i$, write its public membership matrix as $M_i=M+\Delta_i\mathbf 1^\mathsf T$. The matrix $M$ uses zero for the refreshed commitment. The vector $\Delta_i$ subtracts the actual refreshed commitment in its two corresponding rows. At each level the prover supplies the three ordered transcript digests $h_{1,j},h_{2,j},h_{3,j}$. A domain-separated hash of these digests, transaction intent and level determines one challenge $\phi_j$. By linearity, folding $M$ once and propagating each constant correction gives the three per-input results. The verifier reconstructs these challenges and tables from the proof and public statement. The three selectors and their opening equations remain separate.
+
+\paragraph{Balances and approval.}
+With public native fee $f$ and asset $a$, the value prover enforces
+\[
+\sum_{i:\,a_i=a} v_i-\sum_{o:\,a'_o=a} v'_o
+ = \mathbf 1_{a=\mathrm{FIRO}} f .
+\]
+A one-hot asset selector and bytewise carry constraints enforce these identities over integers. Moving one token atom from USDC to USDT violates both token balances even if the sum of untyped amounts is unchanged. The two devices hold different secret-key files. Each process checks its approved transaction intent and contributes its own commitment and response using fresh private randomness.
+
+The implementation hashes the three terminal membership commitments in order into $m$. The balance precommitment $v$ and signer precommitments $d_1,d_2$ complete the four-part input to the terminal challenge.
+\[
+c=H_{\mathrm{terminal}}(\mathrm{intent},m,v,d_1,d_2).
+\]
+Each device checks its own position in the list and computes $c$ locally. The verifier reconstructs all four inputs to $H_{\mathrm{terminal}}$. Rejection of any participant's final response discards the entire attempt. The wire representation contains three input-specific response vectors inside one membership block, a value response, two device responses and one shared challenge. This explains why sharing the fold can reduce verification work while leaving much of the proof's size intact.
+
+\paragraph{Concrete security scope.}
+The inherited membership profile has 315 binary witness polynomials per input. At depth seven the implemented modulus $4{,}294{,}564{,}873$ falls below the sufficient Q1 bound $22{,}743{,}204{,}015$ obtained by applying the manuscript's inequalities to the actual projected vector. Concrete extraction, sender unlinkability and privacy against malicious signers require an analysis covering the common transcript, joint rejection and typed commitments. The two-node experiment activates the new consensus behavior on regtest~\cite{sound,baseline,firo}.
+
+\newpage
+\section{Funded offline payments and double spends}
+A public funding transaction created three notes backed by a native regtest UTXO and explicit test-token supplies. The recipient's wallet directory was unavailable to the sender while the payment was constructed. The sender paid the published addresses at indices 0 and 7. The recipient subsequently recovered all three notes using the incoming viewing key. The full viewing key matched their three nullifiers. Two separately running Firo nodes validated the same transactions~\cite{firo}.
+
+\begin{table}[h!]
+\caption{Funded version 7 transactions. Sizes count the entire Firo transaction, including the ledger carrier. Attempts count full signing attempts for that transaction.}
+\small\centering
+\begin{tabular}{@{}llrrr@{}}\toprule
+Signer pair and operation& Outcome & Prior notes & Attempts & Bytes\\\midrule
+A+B initial payment & Confirmed & 3 & 118 & 289,258\\
+A+C spend same inputs & Duplicate tag & 7 & 177 & 299,200\\
+B+C return payment & Confirmed & 7 & 6 & 299,086\\
+A+C recursive payment & Confirmed & 15 & 66 & 320,587\\
+A+B repeat recursive inputs & Duplicate tag & 19 & 25 & 330,474\\\bottomrule
+\end{tabular}
+\end{table}
+
+The signer pair A+C also attempted to spend the original three inputs while A+B's transaction was pending. Both nodes rejected the conflicting mempool transaction. After confirmation, A+C generated a fresh, valid cryptographic proof against the new history root. Both nodes rejected the repeated nullifiers. B+C subsequently spent the received notes back to the original wallet. Disconnecting and reconnecting that block restored the same state on both validators.
+
+Versions 6 and 7 share the same funded notes and spent-tag history. The nodes rejected a v6 transaction spending v7-consumed notes and a v7 transaction spending v6-consumed notes. Three and seven prior notes fit the base case without recursion. An accepted v6 intermediate payment brought the history to 15 notes, causing the final v7 A+C payment to execute one recursive level on a funded chain. The final state held 19 historical notes, 12 spent tags and 1.19456789 FIRO of native collateral~\cite{firo}.
+
+\paragraph{Binding controls.}
+A separate nine-header test verified two different signer pairs and the same nullifiers under both proof formats. Its negative cases covered missing or repeated authorization, asset and fee changes, input-lane swaps and spliced terminal responses. A separate process test altered a genuine device response in transit. The coordinator rejected the resulting payment before writing it. Across these tests the specific observed outcomes provide regression checks for the implemented format~\cite{library}.
+
+\section{Experimental method}
+The scale harness used three real wallet-issued inputs. It filled the remaining $2^{24}-3$ headers with distinct deterministic synthetic records, then launched the signing processes. A new verifier process rebuilt the population after the signing workspace was removed. Cold stage times include population construction. Draft creation is timed separately. The scale runs took place in a shared Linux workspace on an AMD EPYC 9V74 with four population workers. Other tasks could overlap. There is one release-attributed observation per set size. An additional full-size trial verified the payment but recorded the SHA-256 of an empty transfer executable during linking. Its frame and timings are included separately, with incomplete binary attribution.
+
+\newpage
+\section{Proof size and verification cost}
+\begin{table}[h!]
+\caption{Whole payment at matched amounts. The body column uses the original accounting convention for both versions. The frame also carries public fields and four encrypted notes.}
+\centering\small
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Version and headers & Proof body (B) & Frame (B) & Attempts & Sign (s) & Verify (s)\\\midrule
+v6, 512 & 274,469 & 285,717 & 1 & 1.61 & 1.78\\
+v7, 512 & 273,632 & 284,872 & 64 & 40.43 & 1.31\\
+v6, $2^{24}$ & 282,285 & 293,533 & 6 & 147.67 & 114.71\\
+v7, $2^{24}$ initial & 281,427 & 292,667 & 56 & 1,726.73 & 58.74\\
+v7, $2^{24}$ release & 281,455 & 292,695 & 14 & 418.65 & 55.26\\\bottomrule
+\end{tabular}
+\end{table}
+In v6, the attempt count applies to the value-and-device round after three membership proofs have finished. A v7 attempt rebuilds the shared fold and all three membership responses along with the value and device responses. One verifier pass across 134,217,728 role-pair columns covered all three inputs, followed through seven levels to the final 64-column table. The release trial's 14 attempts performed 14 first passes and 98 recursion levels in total. Draft preparation took 26.35 seconds. Verification after population construction took 31.71 seconds. Peak signing and verification resident memory were 2.35 and 2.33 GiB~\cite{records,baseline}.
+
+\begin{center}\small
+\begin{tabular}{@{}lr@{}}\toprule
+Serialized component, v7 at $2^{24}$ & Bytes\\\midrule
+Shared membership block, three inputs & 197,768\\
+Three-asset balance response & 35,642\\
+Two device responses & $24{,}010+24{,}003$\\
+Terminal challenge and four outer lengths & $32+16$\\\midrule
+Serialized proof & 281,471\\
+Target & 20,480\\\bottomrule
+\end{tabular}
+\end{center}
+The proof occupied 13.74 times the target. Membership accounted for 70.3\% of its serialized size. The v7 proof body was 830 bytes smaller than v6 in the release trial. Cold verification took 55.26 seconds. The prover spent 6.98 minutes completing its 14 attempts. Determining the distribution of these costs requires more full-size trials.
+
+\begin{thebibliography}{9}\small\setlength{\itemsep}{2pt}\setlength{\parsep}{0pt}\setlength{\parskip}{0pt}
+\bibitem{reuben} Reuben. \emph{PQ Spark protocol}, rev. 135, and \emph{PQ Spark prover and verifier timings}, December 2026. \href{https://github.com/reubenyap/bloom-lrs/tree/pqspark-tx}{Shared-key reference implementation}. Shared-key control measurements in \texttt{SparkPQ-Shared-Proof-Benchmark.zip}, 8 December 2026.
+\bibitem{sound} Reuben. \emph{PQ Spark: soundness of the multi-input transaction proof}, rev. 185, December 2026.
+\bibitem{library} SparkPQ. \href{https://github.com/insomp/libsparkpq/tree/4728bf3ab2c1051f1cb8194ca40595178d764aef/experiments/native_bloom}{Shared-fold implementation}, revision \texttt{4728bf3}, and \href{https://github.com/insomp/libsparkpq/tree/research/packed-joint-threshold/docs/shielded-v7}{binding and signer control records}.
+\bibitem{baseline} SparkPQ. \href{https://github.com/insomp/libsparkpq/tree/0dc33111c459165eb3ac55d0db66b80fc6608d25/docs/shielded-v6}{Version 6 three-asset study, parameter audit and full-scale observations}.
+\bibitem{firo} FiroPQ. \href{https://github.com/insomp/firopq/blob/b6449712cd244baa4df0bda1af18ee94789f9e18/docs/shielded-v7/variable-funding-regtest.json}{Two-node version 7 funded regression}, revision \texttt{b644971}.
+\bibitem{records} SparkPQ. \href{https://github.com/insomp/libsparkpq/tree/research/packed-joint-threshold/docs/shielded-v7}{Version 7 scale records and reproduction commands}.
+\end{thebibliography}
+\end{document}
