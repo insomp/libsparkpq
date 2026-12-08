@@ -10,7 +10,12 @@ permissions:
   contents: read
 jobs:
   funded:
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ fromJSON(github.repository == 'insomp/libsparkpq' && github.event.repository.private == true &&
+      github.ref == 'refs/heads/research/packed-joint-threshold' &&
+      ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch') &&
+      vars.RESEARCH_RUNNER_ENABLED == 'true' &&
+      format('["self-hosted","linux","x64","libsparkpq-research-linux","research-run-{0}-{1}"]', github.run_id, github.run_attempt) || '"ubuntu-24.04"') }}
     container: debian:trixie
     timeout-minutes: 30
     steps:
