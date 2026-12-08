@@ -1,0 +1,76 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb,booktabs,balance,url}
+\begin{document}
+\title{Pair-Independent Spend Tags for Funded Two-of-Three Offline Payments in Spark PQ}
+\author{\IEEEauthorblockN{Poramin Insom}\IEEEauthorblockA{Firo\\Research discussion draft, 8 December 2026}}
+\maketitle
+\begin{abstract}
+Can offline payments to one reusable three-key address authorize different signer pairs while enforcing one redemption per funded note? We implement a fixed-denomination construction that links two independent device approvals to two distinct slots in the same hidden funded record. A keyed tracking tag depends on the record and its recipient's tracking secret. In three local trials, pair AB redeemed the first receipt, AC produced a fresh valid proof that repeated its tag, and BC redeemed the second after recovering the tracking wallet. All nine proof packages verified. The spent-tag model rejected the three repeat redemptions. For the six accepted spends, the median wire size was 729,315 bytes, proving took 4.004 seconds and public verification took 1.529 seconds. The experiment exercised two funded records. Formal privacy, concrete post-quantum security, a $2^{24}$-member anonymity set and the 20 KiB proof target remain open.
+\end{abstract}
+
+\section{Question and model}
+Lelantus Spark motivates a reusable address, recipient-specific access to payment data, and a public double-spend check~\cite{spark}. BLOOM provides a lattice-based one-out-of-many proof~\cite{bloom}. Our prototype~\cite{code} asks whether independently held spending keys can approve the same hidden funded note without putting their static public roster on the spend wire. Parties $A,B,C$ each hold an independent secret key. Any two may approve. A coordinator receives notes and constructs membership proofs. The host authenticates the ordered funded pool, pays the specified exit, and stores consumed tags. The local benchmark substitutes an explicit funded-record and spent-tag model for the host UTXO set. Each record represents exactly one FIRO.
+
+\section{Construction}
+Let $R_p=\mathbb{Z}_p[X]/(X^{64}+1)$ with $p=65{,}437$. Here $A_0$ maps 16 binary polynomials to a two-polynomial public key, and $M$ maps 40 binary mask polynomials to the same space. The off-chain address contains a tracking public key, a viewing KEM public key and the three distinct role keys $P_i=A_0 s_i$. Only device $i$ stores $s_i$.
+
+\subsection{Offline funding}
+A payer samples fresh randomness, diversifies the tracking key to a one-note key $T$, and records three independently masked role keys $V_i=P_i+M r_i$. It creates a value commitment and an authenticated ML-KEM-768/AES-256-GCM receipt~\cite{kem}. The ciphertext carries the opening and role-mask seeds. Associated data binds the descriptor and public output fields. Recipient scanning checks the decrypted opening and all diversified keys against the local descriptor. The two payers in each trial used only the exported address. Each public record serialized to 2,569 bytes.
+
+\subsection{Authorization and membership}
+For each spend the coordinator selects a pair and generates two fresh one-use approval keys $U_j=P_{i_j}+M q_j$ for $j=0,1$. Devices check the approved context, reconstruct the same spend digest, and each return a separate native proof of knowledge of binary $s_{i_j},q_j$ opening its $U_j$. The digest covers chain and suite, predecessor root and outpoints, principal and fee, exit script, authenticated ring records, tracking tag, refreshed amount commitment and both approval keys. Each device's long-term private key stays in its own signing process.
+
+The membership proof selects a single hidden column for a funded record and an ordered pair of its distinct roster slots. Alongside tracking ownership and the value opening, that column enforces, in two independent two-row blocks,
+\begin{equation}
+ V_{i_j}-U_j=M(r_{i_j}-q_j)\pmod p,\qquad j=0,1.
+\end{equation}
+Both masks on each side have binary coefficients in the witness. Explicitly enumerating the six ordered pairs excludes using the same slot twice. Two records yield twelve eligible columns. Padding to the backend's 64 columns repeats eligible columns. The statement has two possible funded notes. This laboratory profile accepts at most ten funded records.
+
+The tracking witness supplies a 256-bit secret $k$ and a nonce derived from the unique diversified tracking key $T$ of the selected row. The circuit checks the domain-separated SHAKE256 output $N=H(k,\operatorname{nonce}(T))$ and publishes a 32-byte encoding. The proof thus binds both approvals, the amount and the tag to the same selected record. Every pair spending that record presents the same tag under the binding and extraction assumptions. The host first verifies the proof package under the current context, then rejects a previously consumed tag. A person holding only the tracking material can identify receipts and tags. Such material cannot by itself produce the two independent approvals.
+
+\section{Experiment}
+We ran three independent trials on Linux x86-64, AMD EPYC 9V74, with GCC 14.2, OpenSSL 3.5.9 and Boost.Multiprecision 1.89.0. Each trial generated fresh tracking and signer keys, six role masks across the two notes, and new proving randomness. Each device ran in its own process and recomputed the public digest after checking an independently prepared context file. The three processes ran under one operating-system account. This models separate signers in an honest test environment.
+
+AB first redeemed receipt 1. AC then signed another transaction spending receipt 1, with an updated predecessor, a new exit, new masked keys and new proofs. Sufficient pool value remained to pay the proposed exit. Only the spent tag blocked admission. Before BC redeemed receipt 2, the harness removed the coordinator's tracking seed and checked that one role and unapproved release requests failed. B and C each consented to release a descriptor-bound tracking backup share. Two shares reconstructed the tracking seed, after which each device separately approved the spend. Recovery did not reconstruct either signing secret.
+
+\begin{table}[t]
+\centering\small
+\caption{All measured proof packages on the two-record pool. Times in seconds. AC retries passed cryptographic verification.}
+\begin{tabular}{clrrr}
+\toprule
+Trial & Pair and receipt & Wire bytes & Prove & Verify\\
+\midrule
+1 & AB, 1 & 729,310 & 5.852 & 1.580\\
+1 & AC retry, 1 & 729,254 & 2.245 & 1.660\\
+1 & BC, 2 & 729,196 & 9.471 & 1.551\\
+2 & AB, 1 & 729,287 & 3.557 & 1.391\\
+2 & AC retry, 1 & 729,304 & 2.092 & 1.515\\
+2 & BC, 2 & 729,323 & 2.415 & 1.507\\
+3 & AB, 1 & 729,320 & 4.450 & 1.581\\
+3 & AC retry, 1 & 729,186 & 5.222 & 1.507\\
+3 & BC, 2 & 729,388 & 3.369 & 1.452\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\balance
+\section{Measurements}
+The six accepted packages had medians of 729,315 B, 4.004 s proving and 1.529 s verification. Across all nine packages the median membership proof alone was 679,998 B. Each device added roughly 24.3 kB for its approval. The remaining 688 B encode the tag, refreshed commitment, both approval keys and framing. Creating one offline payment took a median of 1.915 ms across six notes.
+
+Proving time includes receipt recovery, both signer processes, membership proof generation and final serialization. Verification decodes the complete package, reconstructs public parameters and checks all three proofs. Timing excludes backup restoration, operator consent, host RPC, transaction framing and mining. The small sample and rejection sampling limit interpretation of latency tails. Controls rejected a missing or repeated approval, repeated approval key, modified root or exit, and a fee inconsistent with prior device consent.
+
+\section{Security and scale}
+The tests demonstrate a functional tag invariant for honest recipients under independent signers. Establishing non-frameability and unforgeability against malicious parties requires a knowledge-extraction and composition argument for both native proof relations. In particular, a successful prover must not be able to obtain distinct tracking tags for a single funded record using alternative short openings. The masks on funded keys and fresh approval keys must hide their relationship even from an adversarial payer that retains its funding randomness. Public traces and timing cannot establish that claim. Concrete parameter estimates for the modified relations and a post-quantum analysis of the transcript are still required.
+
+The membership proof dominates the byte cost. The median accepted package was about 35.6 times the 20 KiB target, and median verification was about 7.6 times the 200 ms target. Although every measured proving time was below 10 s, this two-record experiment supplies no latency or storage bound at $2^{24}$. The present profile supports one native-asset denomination and a public exit. Confidential multi-asset operations and a large-ring private payment remain separate research tasks.
+
+\section{Reproduction}
+The library benchmark in~\cite{code} runs the native proof experiment and exports CSV rows for each public note and attempted spend. A separate FiroPQ two-node procedure~\cite{firo} authenticates deposits and submits distinct signed transactions against the host UTXO and pool state. Table~I reports only the local measurements. A successful large-ring result must measure a single complete authorized payment, including its tag, at the claimed number of funded or explicitly disclosed synthetic entries.
+\begin{thebibliography}{5}
+\bibitem{spark} A. Jivanyan and A. Feickert, \emph{Lelantus Spark: Secure and Flexible Private Transactions}, IACR ePrint 2021/1173.
+\bibitem{bloom} V. Lyubashevsky and N. K. Nguyen, \emph{BLOOM: Bimodal Lattice One-Out-of-Many Proofs and Applications}, IACR ePrint 2022/1307.
+\bibitem{code} P. Insom, Firo, \emph{libsparkpq}, revision 03abdb43. Implementation and benchmark under \path{experiments/native_bloom/threshold_bench.py}. Raw data accompany this note in \path{docs/threshold-funded/local-spends.csv} and \path{local-payments.csv}. \url{https://github.com/insomp/libsparkpq}
+\bibitem{kem} NIST, \emph{Module-Lattice-Based Key-Encapsulation Mechanism Standard}, FIPS 203, 2024, doi:10.6028/NIST.FIPS.203.
+\bibitem{firo} P. Insom, Firo, \emph{FiroPQ two-node threshold regtest}, branch \path{research/joint-assets-threshold}, \path{integration/node/threshold_regtest.py}. \url{https://github.com/insomp/firopq}
+\end{thebibliography}
+\end{document}

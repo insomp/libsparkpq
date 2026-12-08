@@ -98,8 +98,8 @@ void write_fd(int fd,const Bytes& data) {
         check(n>0,"write failed");i+=size_t(n);
     }
 }
-Bytes load(const fs::path& path) {
-    Descriptor fd(::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW));check(fd.value>=0,"open input");
+Bytes load(const fs::path& path,const char* error="open input") {
+    Descriptor fd(::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW));check(fd.value>=0,error);
     return read_fd(fd.value);
 }
 void save(const fs::path& path,const Bytes& data,mode_t mode=0644) {
@@ -195,8 +195,8 @@ void device(const std::string& mode,const Seed& chain,const fs::path& dir) {
     check(pos<2 && count>=1 && count<=th::max_funded_records,"device request dimensions");
     const auto ctx_bytes=get_field(request,off);
     const auto ctx=wire::decode_context(ctx_bytes);check(ctx.chain==chain,"incorrect device chain");
-    if(mode=="device-reviewed")
-        check(load(dir/"approved-context.bin")==ctx_bytes,"device has not approved this destination, fee and context");
+    const auto approved=load(dir/"approved-context.bin","device has no approved spend context");
+    check(approved==ctx_bytes,"device has not approved this destination, fee and context");
     std::vector<th::FundedCoin> ring;
     for(unsigned i=0;i<count;++i)ring.push_back(wire::decode_coin(get_field(request,off)));
     wire::Spend tx;const auto packed_tag=get_field(request,off);check(packed_tag.size()==32,"invalid tag");
@@ -258,7 +258,6 @@ void pay(const Seed& chain,const fs::path& addressfile,const fs::path& outfile) 
 struct Proposal {
     wire::Context ctx;
     fs::path private_root,output;
-    bool review=false;
     std::array<unsigned,2> slots;
     size_t index;
     std::vector<th::FundedCoin> ring;
@@ -285,8 +284,7 @@ void spend(const Proposal& p) {
     const auto auth_start=Clock::now();
     for(unsigned j=0;j<2;++j) {
         const auto request=signer_request(p.ctx,p.ring,tx,j,masks.auth_masks[j]);
-        tx.approvals[j]=device_call(p.review?"device-reviewed":"device-approve",
-                                    role_dir(p.private_root,p.slots[j]),p.ctx.chain,request);
+        tx.approvals[j]=device_call("device-reviewed",role_dir(p.private_root,p.slots[j]),p.ctx.chain,request);
     }
     const auto auth_ms=elapsed(auth_start);const auto open_start=Clock::now();
     tx.input.proof=th::sign_member(suite,p.ring,{p.index,owned->owner,opening},tx.input,tx.auth_keys,
@@ -318,7 +316,7 @@ std::vector<th::FundedCoin> read_ring(int argc,char** argv,int start) {
 void run(int argc,char** argv) {
     check(argc>=2,"usage: sparkpq_threshold_bench init|pay|spend|spendctx|controls|inspect ...");
     const std::string mode=argv[1];
-    if((mode=="device-init"||mode=="device-approve"||mode=="device-reviewed"||mode=="device-release-tracker") && argc==4)device(mode,seed_from(unhex(argv[2])),argv[3]);
+    if((mode=="device-init"||mode=="device-reviewed"||mode=="device-release-tracker") && argc==4)device(mode,seed_from(unhex(argv[2])),argv[3]);
     else if(mode=="init" && argc==5)init(seed_from(unhex(argv[2])),argv[3],argv[4]);
     else if(mode=="approve-recovery" && argc==4) {
         const fs::path device_dir=argv[2];const auto addr=load(argv[3]);
@@ -339,7 +337,6 @@ void run(int argc,char** argv) {
     }
     else if((mode=="spend" && argc>=13)||((mode=="spendctx"||mode=="spendctx-reviewed") && argc>=9)){
         Proposal p;
-        p.review=mode=="spendctx-reviewed";
         if(mode!="spend")p.ctx=wire::decode_context(load(argv[2]));
         p.private_root=argv[3];const auto a=integer(argv[4]),b=integer(argv[5]);check(a<3&&b<3,"role index");
         p.slots={unsigned(a),unsigned(b)};p.index=integer(argv[6]);

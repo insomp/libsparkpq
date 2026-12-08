@@ -1,8 +1,8 @@
-# libsparkpq — research scaffold (v0.1.0)
+# libsparkpq — Spark PQ protocol research
 
-**NOT a cryptographic implementation of the new BLOOM linkable ring signature (LRS). NOT suitable for production, consensus, testnet funds, or real secrets.**
+The optional native BLOOM build includes a funded, fixed-denomination two-of-three payment experiment. Two senders can pay one reusable offline address. Different pairs can approve different receipts, and an alternate pair spending the same receipt produces the same public tag. The default C++20 library builds a separate research scaffold without an active signer. The experimental suite is for research and isolated regtest use.
 
-Standalone C++20 static library intended to support engineering toward a future Firo Spark post-quantum successor. It has no third-party runtime dependencies, no wallet/chain dependencies, and no default cryptographic parameter set. The default engine cannot sign or accept any signature. No mainnet/testnet activation code is included.
+[Funded benchmark and scope](docs/threshold-funded/local-results.md) · [IEEE-format discussion paper](docs/threshold-funded/funded-threshold.pdf) · [Two-node Firo experiment and manual RPCs](https://github.com/insomp/firopq/blob/research/joint-assets-threshold/docs/PRIVATE_THRESHOLD_REGTEST.md)
 
 ## Source and scope
 

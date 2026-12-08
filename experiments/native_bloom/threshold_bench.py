@@ -51,11 +51,13 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="sparkpq-threshold-") as temp:
         path = Path(temp)
-        def run(*cmd, expect=True):
+        def run(*cmd, expect=True, diagnostic=None):
             p = subprocess.run([str(tool), *map(str, cmd)], cwd=path, capture_output=True,
                                text=True, timeout=900)
             if (p.returncode == 0) != expect:
                 raise RuntimeError(f"{cmd[0]} unexpected return {p.returncode}: {p.stderr.strip()}")
+            if diagnostic is not None and diagnostic not in p.stderr:
+                raise RuntimeError(f"{cmd[0]} unexpected diagnostic: {p.stderr.strip()}")
             return p.stdout
 
         def row(*cmd):
@@ -100,6 +102,18 @@ def main():
             ctx = path / f"context-{label}.bin"
             ctx.write_bytes(context(chain, pool_root, prevout, script))
             tx = path / f"spend-{label}.bin"
+            if label == "AB":
+                # Every public spend entry point must reach the same signer-side
+                # approval check before generating a publishable package.
+                for cmd in [
+                    ("spend", chain.hex(), "keys", *slots, receipt, pool_root.hex(),
+                     FEE, script.hex(), tx, prevout.hex(), *coins),
+                    ("spendctx", ctx, "keys", *slots, receipt, tx, *coins),
+                    ("spendctx-reviewed", ctx, "keys", *slots, receipt, tx, *coins),
+                ]:
+                    run(*cmd, expect=False, diagnostic="device has no approved spend context")
+                    if tx.exists():
+                        raise RuntimeError(f"{cmd[0]} produced an unapproved spend")
             for slot in slots:
                 device = path / "keys" / f"device-{slot}"
                 if label == "AB" and slot == 0:
@@ -136,6 +150,7 @@ def main():
         "Two public-only senders paid the same offline address. Independent signer processes recomputed each spend digest.\n"
         "AB accepted for receipt 1. AC generated a valid proof at the current root for receipt 1; spent-tag model rejected it with enough balance remaining. BC accepted for receipt 2.\n"
         "B and C restored the descriptor-matched tracking root after coordinator loss, then separately signed for receipt 2.\n"
+        "All three spend commands rejected missing operator-approved context before emitting a package.\n"
         "Wrong operator-approved fee, missing approval, repeated approval, identical verification key, changed root and changed exit rejected.\n"
         "The host-funded Firo consensus regression is separate from this local state-model benchmark.\n")
 
