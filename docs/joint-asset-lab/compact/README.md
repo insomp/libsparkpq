@@ -50,6 +50,8 @@ The native RPC instructions are in [FiroPQ](https://github.com/insomp/firopq/blo
 
 ## Payment interpretation
 
+The three public roster keys are visible in each statement. Reusing those keys across payments would reveal a common policy even if the signing subset remains private. A payment implementation must bind the policy to the owned input and hide it or prove an unlinkable one-time representation.
+
 The best median exceeds 20,480 bytes by 11,896 bytes. The two response vectors alone exceed that limit by 2,802 bytes. The 8 GiB packed-ring payment benchmark at 2^24 is separate from this experiment. This component does not establish same-index funded membership, private receipt and spend by a reusable offline recipient, per-note uniqueness of a spend tag, or a distributed proving protocol in which key holders retain their shares. Combining the isolated measurements would not give a valid joint-payment benchmark.
 
 ## Replay frozen public vectors
