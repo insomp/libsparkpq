@@ -3,6 +3,7 @@
 #include <bloom/shake.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cerrno>
 #include <cmath>
 #include <stdexcept>
@@ -13,12 +14,25 @@
 namespace sparkpq::joint_lab {
 namespace {
 using namespace bloom;
-constexpr size_t blinds = 24, stride = 5 + blinds;
-constexpr size_t carry = 4 * stride, signer = carry + 1;
-constexpr size_t key_width = 16, policy = signer + 3 * key_width, width = policy + 1;
+constexpr size_t blinds = 24, key_width = 16;
+struct Layout {
+    bool compact;
+    size_t blind_offset, stride, carry, signer, width;
+    explicit Layout(unsigned version)
+        : compact(version == 2), blind_offset(compact ? 3 : 5), stride(blind_offset + blinds),
+          carry(4 * stride), signer(carry + (compact ? 2 : 1)),
+          width(signer + (compact ? 2 : 3) * key_width + (compact ? 0 : 1)) {}
+    size_t selector_bit(size_t i) const {
+        return compact ? carry * D + 42 + i : (width - 1) * D + i;
+    }
+    size_t slack_bit(size_t note, size_t asset, unsigned b) const {
+        return (carry + 1) * D + (2 * note + asset) * 7 + b;
+    }
+};
 using Values = std::array<uint64_t, 4>;
 using Assets = std::array<unsigned, 4>;
 struct Statement {
+    uint8_t version{};
     Seed context{};
     uint64_t fee{};
     std::array<Poly, 4> commitments{};
@@ -57,7 +71,7 @@ void append_word(Bytes& data, uint16_t x) {
     data.push_back(uint8_t(x >> 8));
 }
 Bytes encode(const Statement& s) {
-    Bytes data{'J','A','L',1};
+    Bytes data{'J','A','L',s.version};
     data.insert(data.end(), s.context.begin(), s.context.end());
     for (unsigned i = 0; i < 8; ++i) data.push_back(uint8_t(s.fee >> (8*i)));
     for (const auto& c : s.commitments) for (auto x : c) append_word(data, uint16_t(x));
@@ -68,8 +82,9 @@ Bytes encode(const Statement& s) {
     return data;
 }
 Statement decode(const Bytes& data) {
-    require(data.size() == statement_bytes && data[0]=='J' && data[1]=='A' && data[2]=='L' && data[3]==1, "statement");
+    require(data.size() == statement_bytes && data[0]=='J' && data[1]=='A' && data[2]=='L' && (data[3]==1 || data[3]==2), "statement");
     Statement s;
+    s.version=data[3];
     std::copy_n(data.begin()+4,32,s.context.begin());
     for (unsigned i=0; i<8; ++i) s.fee |= uint64_t(data[36+i]) << (8*i);
     size_t pos=44;
@@ -90,11 +105,13 @@ PublicParams key_parameters() {
     return setup(make_params(1,0,true), domain("SparkPQ/JAL/authorization/v1"));
 }
 PublicParams parameters(const Statement& s) {
+    const Layout layout(s.version);
+    const auto [compact,blind_offset,stride,carry,signer,width] = layout;
     auto p = make_params(1,0,true);
     p.n=4; p.nB=0; p.m=width; p.m1=width+1;
     p.s1=1.2*140*std::sqrt(double(width*D+1));
     p.s3=std::sqrt(337.*(width*D+2));
-    auto pp=setup(p,domain("SparkPQ/JAL/joint/v1"));
+    auto pp=setup(p,domain(compact ? "SparkPQ/JAL/joint/v2" : "SparkPQ/JAL/joint/v1"));
     pp.experimental=true;
     Shake128 x(domain("SparkPQ/JAL/value-generator/v1"));
     PolyVec generators(3+blinds);
@@ -103,15 +120,26 @@ PublicParams parameters(const Statement& s) {
     for (size_t i=0;i<4;++i) {
         const size_t base=i*stride;
         for (size_t j=0;j<3;++j) pp.A[i*width+base+j]=generators[j];
-        for (size_t j=0;j<blinds;++j) pp.A[i*width+base+5+j]=generators[3+j];
-        // A0 + slack0 + asset = 1, A1 + slack1 = asset.
-        // All variables are binary in the native relation.
-        for (size_t b=0;b<D;++b) {
-            LinearConstraint a0,a1;
-            term(a0,bit(base,b),1); term(a0,bit(base+3,b),1); term(a0,bit(base+2),1);
-            a0.rhs=1; pp.extra.push_back(std::move(a0));
-            term(a1,bit(base+1,b),1); term(a1,bit(base+4,b),1); term(a1,bit(base+2),-1);
-            pp.extra.push_back(std::move(a1));
+        for (size_t j=0;j<blinds;++j) pp.A[i*width+base+blind_offset+j]=generators[3+j];
+        if (compact) {
+            // Binary coefficients give an exact integer Hamming weight in [0,64].
+            // The inactive amount and its seven-bit slack must both be zero.
+            for (size_t asset=0; asset<2; ++asset) {
+                LinearConstraint row;
+                for (size_t b=0; b<D; ++b) term(row,bit(base+asset,b),1);
+                for (unsigned b=0; b<7; ++b) term(row,layout.slack_bit(i,asset,b),1<<b);
+                term(row,bit(base+2),asset==0 ? int(D) : -int(D));
+                row.rhs=asset==0 ? D : 0;
+                pp.extra.push_back(std::move(row));
+            }
+        } else {
+            for (size_t b=0;b<D;++b) {
+                LinearConstraint a0,a1;
+                term(a0,bit(base,b),1); term(a0,bit(base+3,b),1); term(a0,bit(base+2),1);
+                a0.rhs=1; pp.extra.push_back(std::move(a0));
+                term(a1,bit(base+1,b),1); term(a1,bit(base+4,b),1); term(a1,bit(base+2),-1);
+                pp.extra.push_back(std::move(a1));
+            }
         }
         LinearConstraint pad;
         for (size_t b=1;b<D;++b) term(pad,bit(base+2,b),1);
@@ -132,24 +160,32 @@ PublicParams parameters(const Statement& s) {
             pp.extra.push_back(std::move(row));
         }
     }
-    // A separate hidden bit selects each participating key. The same proof
-    // must know two binary preimages; the roster itself is public.
     const auto kp=key_parameters();
     LinearConstraint count;
-    for (size_t i=0;i<3;++i) {
-        term(count,bit(policy,i),1);
+    for (size_t i=0;i<3;++i) term(count,layout.selector_bit(i),1);
+    count.rhs=compact ? 1 : 2;
+    for (size_t slot=0;slot<(compact ? 2u : 3u);++slot) {
         for(size_t r=0;r<2;++r) for(size_t j=0;j<D;++j) {
             LinearConstraint eq;
             for(size_t l=0;l<key_width;++l) for(size_t b=0;b<D;++b) {
                 const auto& a=kp.A[r*key_width+l];
-                const int64_t coefficient=j>=b?int64_t(a[j-b]):-int64_t(a[D+j-b]);
-                term(eq,bit(signer+i*key_width+l,b),coefficient);
+                const int64_t coefficient=j>=b ? int64_t(a[j-b]) : -int64_t(a[D+j-b]);
+                term(eq,bit(signer+slot*key_width+l,b),coefficient);
             }
-            term(eq,bit(policy,i),-int64_t(s.keys[i][r*D+j]));
+            if (compact) {
+                // e_i selects the omitted key. Map the two slots to the
+                // remaining keys in increasing order, using one shared selector.
+                for(size_t omitted=0;omitted<3;++omitted) {
+                    const size_t selected=slot+(slot>=omitted);
+                    term(eq,layout.selector_bit(omitted),-int64_t(s.keys[selected][r*D+j]));
+                }
+            } else {
+                term(eq,layout.selector_bit(slot),-int64_t(s.keys[slot][r*D+j]));
+            }
             pp.extra.push_back(std::move(eq));
         }
     }
-    count.rhs=2; pp.extra.push_back(std::move(count));
+    pp.extra.push_back(std::move(count));
 #ifdef SPARKPQ_JOINT_HINTED
     enable_hints_lab(pp);
 #endif
@@ -161,11 +197,26 @@ Ring ring_for(const Statement& s) {
     for(size_t i=0;i<64;++i) for(const auto& c:s.commitments) for(auto x:c) r.coeffs.push_back(uint16_t(x));
     return r;
 }
+Poly commit_note(const PublicParams& pp,const SecretKey& sk,const Layout& layout,size_t i) {
+    const size_t stride=layout.stride, width=layout.width, start=i*stride;
+    Poly cm{};
+    for(size_t j=0;j<stride;++j) {
+        Poly v{};
+        for(size_t b=0;b<D;++b) v[b]=sk.s[bit(start+j,b)];
+        cm=poly_add(cm,poly_mul(pp.A[i*width+start+j],v));
+    }
+    for(auto& x:cm)x%=P;
+    return cm;
+}
 int digit(uint64_t x,unsigned limb) { return int((x>>(8*limb))&255); }
 }
-static Fixture generate(unsigned variant, unsigned control) {
+static Fixture generate(unsigned variant, unsigned control, unsigned version) {
+    require(version==1 || version==2,"fixture version");
+    const Layout layout(version);
+    const auto [compact,blind_offset,stride,carry,signer,width] = layout;
     require(variant <= 2,"fixture variant");
     Statement s;
+    s.version=uint8_t(version);
     s.context=fresh(); s.fee=7;
     // Independent owner secrets; only the selected subset is copied.
     const auto kp=key_parameters();
@@ -187,18 +238,16 @@ static Fixture generate(unsigned variant, unsigned control) {
         for(size_t b=0;b<D;++b) {
             const uint8_t digit_bit=(amounts[i]>>b)&1u;
             sk.s[bit(start+assets[i],b)]=digit_bit;
+            if (compact) continue;
             sk.s[bit(start+3,b)]=1-assets[i]-sk.s[bit(start,b)];
             sk.s[bit(start+4,b)]=assets[i]-sk.s[bit(start+1,b)];
         }
-        for(size_t j=0;j<blinds;++j) for(size_t b=0;b<D;++b) sk.s[bit(start+5+j,b)]=rng.uniform_mod(2);
-        Poly cm{};
-        for(size_t j=0;j<stride;++j) {
-            Poly v{};
-            for(size_t b=0;b<D;++b) v[b]=sk.s[bit(start+j,b)];
-            cm=poly_add(cm,poly_mul(pp.A[i*width+start+j],v));
+        if (compact) {
+            const unsigned slack=D-std::popcount(amounts[i]);
+            for(unsigned b=0;b<7;++b) sk.s[layout.slack_bit(i,assets[i],b)]=(slack>>b)&1u;
         }
-        for(auto& x:cm)x%=P;
-        s.commitments[i]=cm;
+        for(size_t j=0;j<blinds;++j) for(size_t b=0;b<D;++b) sk.s[bit(start+blind_offset+j,b)]=rng.uniform_mod(2);
+        s.commitments[i]=commit_note(pp,sk,layout,i);
     }
     for(unsigned asset=0;asset<2;++asset) {
         int c=0;
@@ -211,35 +260,47 @@ static Fixture generate(unsigned variant, unsigned control) {
         }
         require(c==0,"fixture top carry");
     }
+    if (compact) sk.s[layout.selector_bit(variant)]=1;
     for(size_t i=0;i<3;++i) if(i!=variant) {
-        sk.s[bit(policy,i)]=1;
-        std::copy(parties[i].sk.s.begin(),parties[i].sk.s.end(),sk.s.begin()+bit(signer+i*key_width));
+        const size_t slot=compact ? i-(i>variant) : i;
+        if (!compact) sk.s[layout.selector_bit(i)]=1;
+        std::copy(parties[i].sk.s.begin(),parties[i].sk.s.end(),sk.s.begin()+bit(signer+slot*key_width));
     }
-    // These internal controls are never exported as public fixtures.
     if (control==1) {
-        const size_t selected=(variant+1)%3;
-        sk.s[bit(policy,selected)]=0;
-        std::fill_n(sk.s.begin()+bit(signer+selected*key_width),key_width*D,0);
-    } else if (control==2) {
-        // Change both commitments' amount bits to retain conservation across
-        // asset labels in total while violating the separate balance rows.
-        sk.s[bit(2*stride,0)]^=1;
-        sk.s[bit(3*stride+1,0)]^=1;
-        // Restore each bit/slack identity, then recompute both commitments
-        // so the test reaches the balance equations.
-        for(size_t i: {size_t(2),size_t(3)}) {
-            const size_t start=i*stride;
-            sk.s[bit(start+3)]=1-assets[i]-sk.s[bit(start)];
-            sk.s[bit(start+4)]=assets[i]-sk.s[bit(start+1)];
-            Poly cm{};
-            for(size_t j=0;j<stride;++j) {
-                Poly v{};
-                for(size_t b=0;b<D;++b) v[b]=sk.s[bit(start+j,b)];
-                cm=poly_add(cm,poly_mul(pp.A[i*width+start+j],v));
-            }
-            for(auto& x:cm)x%=P;
-            s.commitments[i]=cm;
+        // A second copy of the same secret cannot satisfy both distinct slots.
+        const size_t first=compact ? 0 : 1, second=compact ? 1 : 2;
+        std::copy_n(sk.s.begin()+bit(signer+first*key_width),key_width*D,
+                    sk.s.begin()+bit(signer+second*key_width));
+    } else if (control==2 || control==3) {
+        // Recommit the invalid amounts so rejection cannot come from stale commitments.
+        if (control==2) {
+            sk.s[bit(2*stride,0)]^=1;
+            sk.s[bit(3*stride+1,0)]^=1;
+        } else {
+            // The same forbidden asset bit on both sides preserves both balances.
+            sk.s[bit(1)]=1;
+            sk.s[bit(2*stride+1)]=1;
         }
+        for(size_t i=0;i<4;++i) {
+            const size_t start=i*stride;
+            if (compact) {
+                for(unsigned a=0;a<2;++a) {
+                    unsigned weight=0;
+                    for(unsigned b=0;b<D;++b) weight+=sk.s[bit(start+a,b)];
+                    const unsigned slack=(assets[i]==a) ? D-weight : 0;
+                    for(unsigned b=0;b<7;++b) sk.s[layout.slack_bit(i,a,b)]=(slack>>b)&1u;
+                }
+            } else if (control==2) {
+                sk.s[bit(start+3)]=1-assets[i]-sk.s[bit(start)];
+                sk.s[bit(start+4)]=assets[i]-sk.s[bit(start+1)];
+            }
+            s.commitments[i]=commit_note(pp,sk,layout,i);
+        }
+    } else if (control==4) {
+        sk.s[layout.selector_bit(0)]^=1; // invalid selector count
+    } else if (control==5) {
+        // Keep the count valid, but claim another subset.
+        std::swap(sk.s[layout.selector_bit(0)],sk.s[layout.selector_bit(1)]);
     }
     auto ring=ring_for(s);
     auto data=encode(s);
@@ -251,7 +312,7 @@ static Fixture generate(unsigned variant, unsigned control) {
 #endif
     return {std::move(data),std::move(sig.proof),stats.attempts};
 }
-Fixture make_fixture(unsigned variant) { return generate(variant,0); }
+Fixture make_fixture(unsigned variant, unsigned version) { return generate(variant,0,version); }
 bool verify(const Bytes& statement,const Bytes& proof) {
     if(proof.empty()||proof.size()>proof_limit) return false;
     try {
@@ -268,8 +329,8 @@ bool verify(const Bytes& statement,const Bytes& proof) {
     } catch(const std::exception&) { return false; }
 }
 void check_negative_controls() {
-    for(unsigned control : {1u,2u}) {
-        auto bad=generate(0,control);
+    for(unsigned version : {1u,2u}) for(unsigned control : {1u,2u,3u,4u,5u}) {
+        auto bad=generate(0,control,version);
         require(!verify(bad.statement,bad.proof),"negative control accepted");
     }
 }

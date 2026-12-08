@@ -14,7 +14,7 @@ struct Fixture {
 };
 // Throwaway laboratory fixture. The two selected signing secrets are held by
 // this one process. There is no distributed signing, wallet or ledger action.
-Fixture make_fixture(unsigned variant = 0);
+Fixture make_fixture(unsigned variant = 0, unsigned version = 2);
 void check_negative_controls();
 bool verify(const Bytes& statement, const Bytes& proof);
 }
