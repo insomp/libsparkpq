@@ -8,7 +8,17 @@ on:
   workflow_dispatch:
 jobs:
   response:
-    runs-on: ubuntu-latest
+    if: >-
+      ${{ github.repository == 'insomp/libsparkpq' && github.event.repository.private == true &&
+      ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    runs-on:
+      - self-hosted
+      - linux
+      - x64
+      - libsparkpq-research-linux
+      - firopq-kvm-primary
+      - research-run-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
