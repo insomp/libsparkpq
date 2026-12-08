@@ -2,6 +2,8 @@
 
 This regtest research suite spends three notes and creates four encrypted notes. It supports native FIRO with eight decimal places and two fixed test asset identifiers, USDC and USDT, with six. Firo consensus verifies the proof and collects the public miner fee from its native reserve. The initial funding amounts are public. Subsequent payments hide each note's amount, asset type and input index in the proof.
 
+At 2²⁴ distinct headers, three verified transfers measured 270,070–270,127 proof bytes. The median was **270,112 bytes**, exceeding the 20 KiB target by **249,632 bytes**. The median full shielded payment frame was 281,128 bytes. [Benchmark and timings](scale.md) · [Per-trial data](scale.csv)
+
 ## What the verifier checks
 
 Each input has a 64-byte packed Module-LWR nullifier, a fresh value commitment and a one-out-of-many proof. The proof binds five facts to the same ledger entry: its one-time tracking key, funded value commitment, tag factors and two distinct authorized signer roles. The difference between the funded and fresh commitments must be generated solely by the difference of their blinders. This binds the fresh opening used in the balance equations to the funded amount and asset.
