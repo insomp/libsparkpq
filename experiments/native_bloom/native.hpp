@@ -1,0 +1,77 @@
+#pragma once
+#include <bloom/lrs.h>
+#include <map>
+#include <set>
+#include <variant>
+
+namespace sparkpq::native_bloom {
+// New experimental proof composition. No security claims or Firo consensus use.
+// Caller-supplied seeds MUST be independent/unpredictable in any future real wallet.
+using Bytes=std::vector<uint8_t>;
+using Seed=bloom::Seed;
+using Amount=uint64_t;
+using Coeffs=std::vector<uint16_t>;
+inline constexpr Amount MAX_AMOUNT=21000000ULL*100000000ULL;
+inline constexpr std::size_t R=24, MAX_ITEMS=2, MAX_RING=512;
+struct Opening { Amount amount{}; bloom::PolyVec randomness; };
+struct Coin { Coeffs key; bloom::Poly commitment{}; Bytes note; };
+struct Owned { Coin coin; Opening opening; bloom::SecretKey secret; };
+struct Payment { Amount amount{}; Bytes script; };
+struct Input { Coeffs tag; bloom::Poly refreshed{}; Bytes proof; };
+struct MintPQ { Seed funding{}; Amount fee{}; std::vector<Coin> coins; Bytes value_proof; };
+struct SpendPQ {
+    Seed anchor{}; Amount fee{}; std::vector<Input> inputs;
+    std::size_t cover_start{0}, cover_count{64};
+    std::vector<Coin> coins; std::vector<Payment> exits; Bytes value_proof;
+};
+struct SpendWitness { std::size_t index{}; Owned owner; Opening refreshed; };
+class Suite {
+public:
+    explicit Suite(Seed setup_seed);
+    Owned coin(Amount, const Seed& key_seed, const Seed& blind_seed, Bytes note) const;
+    Opening blind(Amount,const Seed&) const;
+    bloom::Poly commit(const Opening&) const;
+    Coeffs tag(const bloom::SecretKey&) const;
+    Bytes sign_member(const std::vector<Coin>&,const SpendWitness&,const Input&,const Bytes&,const Seed&) const;
+    bool verify_member(const std::vector<Coin>&,const Input&,const Bytes&) const;
+    Bytes prove_values(const std::vector<bloom::Poly>& inputs,const std::vector<Coin>& outputs,
+                       Amount public_in,Amount public_out,const std::vector<Opening>&,
+                       const Bytes& message,const Seed&) const;
+    bool verify_values(const std::vector<bloom::Poly>& inputs,const std::vector<Coin>& outputs,
+                       Amount public_in,Amount public_out,const Bytes& message,const Bytes& proof) const;
+    bool valid_coin(const Coin&)const;
+    const Seed& seed()const{return seed_;}
+private:
+    Seed seed_;
+    bloom::PublicParams base_;
+    bloom::PolyVec H_;
+    bloom::Poly G_;
+    bloom::PublicParams member_params(unsigned k)const;
+    bloom::Ring member_ring(const std::vector<Coin>&,const bloom::Poly&,unsigned k)const;
+};
+using Operation=std::variant<MintPQ,SpendPQ>;
+struct Block {Seed id{},parent{}; uint64_t height{}; std::vector<Operation> ops;};
+enum class Result { Ok, Invalid, BadTip, Funding, Balance, DuplicateKey, DuplicateTag, InvalidProof, Limit };
+class LabPool {
+public:
+    LabPool(Suite,Seed chain,Seed genesis,std::map<Seed,Amount> funding);
+    Bytes message(const MintPQ&)const;
+    Bytes message(const SpendPQ&)const;
+    std::vector<Coin> cover(const SpendPQ&)const;
+    const std::vector<Coin>& ring()const{return state_.coins;}
+    const Seed& tip()const{return state_.tip;}
+    uint64_t height()const{return state_.height;}
+    Amount outstanding()const{return state_.outstanding;}
+    bool spent(const Coeffs& t)const{return state_.tags.contains(t);}
+    bool funding_available(const Seed& f)const{return state_.funding.contains(f);}
+    Result connect(const Block&);
+    Result disconnect(const Seed&);
+private:
+    struct State {Seed tip{};uint64_t height{};Amount outstanding{};std::map<Seed,Amount> funding;
+                  std::vector<Coin> coins;std::set<Coeffs> keys,tags;};
+    Suite suite_;Seed chain_;State state_;std::vector<State> undo_;
+    Result add(State&,const std::vector<Coin>&)const;
+    Result mint(State&,const MintPQ&)const;
+    Result spend(State&,const SpendPQ&)const;
+};
+}
