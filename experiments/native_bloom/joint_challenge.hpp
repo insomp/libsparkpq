@@ -39,6 +39,7 @@ struct State {
     const Exchange* exchange;
     const Seed* common;
     Precommits& commitments;
+    bool compact;
     bool used = false;
 };
 
@@ -58,6 +59,7 @@ public:
 
 inline bool signing() { return active && active->exchange; }
 inline bool verifying() { return active && active->common; }
+inline bool compact() { return active && active->compact; }
 
 inline Seed prover_challenge(const Seed& local) {
     if (!active) return local;
@@ -83,11 +85,12 @@ inline bool capture(const Seed& precommit, const Seed& embedded) {
 // exchange returns ALL three ordered commitments, never a coordinator-selected
 // challenge. A device computes its challenge locally and answers exactly once.
 template<class Prove>
-auto prove_part(size_t slot, const Seed& intent, const Exchange& exchange, Prove prove) {
+auto prove_part(size_t slot, const Seed& intent, const Exchange& exchange, Prove prove,
+                bool compact = false) {
     if (slot >= Precommits{}.size() || !exchange)
         throw std::invalid_argument("invalid joint signing slot");
     Precommits commitments{};
-    detail::State state{slot, intent, &exchange, nullptr, commitments};
+    detail::State state{slot, intent, &exchange, nullptr, commitments, compact};
     detail::Scope scope(state);
     auto body = prove();
     if (!state.used) throw std::logic_error("no BLOOM transcript in joint signing slot");
@@ -98,11 +101,11 @@ auto prove_part(size_t slot, const Seed& intent, const Exchange& exchange, Prove
 // statement. All the existing range, opening and canonicality checks run.
 // Success additionally requires recomputing the one shared challenge.
 template<class CheckPart>
-bool verify(const Seed& intent, const Seed& common, CheckPart check_part) {
+bool verify(const Seed& intent, const Seed& common, CheckPart check_part, bool compact = false) {
     try {
         Precommits commitments{};
         for (size_t slot = 0; slot < commitments.size(); ++slot) {
-            detail::State state{slot, intent, nullptr, &common, commitments};
+            detail::State state{slot, intent, nullptr, &common, commitments, compact};
             detail::Scope scope(state);
             if (!check_part(slot) || !state.used) return false;
         }

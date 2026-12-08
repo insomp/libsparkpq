@@ -22,6 +22,7 @@ def apply(dest):
     size_t inputs{}, remainders{};   // first of eight binary polynomials each
     PolyVec matrix;                 // row-major 8 x 16 acting on the ownership witness
     Poly bucket_start{};            // coefficientwise 256 * public tag
+    size_t top_correction = size_t(-1); // optional binary high bit masked to the public top bucket
 };
 struct PublicParams {"""),
         ("    std::vector<LinearConstraint> extra{};",
@@ -52,6 +53,10 @@ struct PublicParams {"""),
                 add_to(product, poly_mul(x1[gate.inputs + j], key));
                 add_to(remainder, poly_scale(x1[gate.remainders + j], 1u << j));
             }
+            if (gate.top_correction != size_t(-1)) {
+                if (gate.top_correction >= m) throw std::invalid_argument("packed top-bucket witness");
+                remainder = poly_sub(remainder, poly_scale(x1[gate.top_correction], 99));
+            }
             auto rounded = poly_add(remainder, poly_mul(b, gate.bucket_start));
             packed_equation = to_ntt(poly_sub(product, poly_mul(b, rounded)));
         }
@@ -68,6 +73,7 @@ struct PublicParams {"""),
             ext.push_back(0x4c);
             u64(gate.inputs); u64(gate.remainders); u64(gate.matrix.size());
             put_polys(ext, gate.matrix); put_polys(ext, PolyVec{gate.bucket_start});
+            if (gate.top_correction != size_t(-1)) { ext.push_back(0x54); u64(gate.top_correction); }
         }
         tr.absorb(90, ext);"""),
     ])

@@ -12,9 +12,11 @@ inline constexpr size_t spend_limit = joint_proof_limit + 1024;
 struct Spend {
     Input input;
     AuthKeys auth_keys;
+    unsigned version{1};
 };
 
 struct Proof {
+    unsigned version;
     Seed shared;
     std::array<Bytes, 3> bodies;  // Membership, first device, second device.
 };
@@ -28,7 +30,7 @@ Bytes encode_context(const Context&);
 Context decode_context(const Bytes&);
 Bytes encode_coin(const FundedCoin&);
 FundedCoin decode_coin(const Bytes&);
-Bytes encode_proof(const Seed&, const std::array<Bytes, 3>&);
+Bytes encode_proof(const Seed&, const std::array<Bytes, 3>&, unsigned version = 1);
 Proof decode_proof(const Bytes&);
 Bytes encode_spend(const Spend&);
 Spend decode_spend(const Bytes&);

@@ -39,6 +39,13 @@ int main() try {
     check(packed::encode_spend(roundtrip) == b, "spend roundtrip");
     check(packed::decode_proof(roundtrip.input.proof).bodies == bodies, "response order");
     rejected([&] { legacy::decode_spend(b); }, "accepted joint spend as legacy");
+    s.version = 2;
+    rejected([&] { packed::encode_spend(s); }, "accepted mismatched proof profile");
+    s.input.proof = packed::encode_proof(c.chain, bodies, 2);
+    check(packed::decode_spend(packed::encode_spend(s)).version == 2, "lost proof profile");
+    auto unknown = s.input.proof;
+    unknown[3] = '3';
+    rejected([&] { packed::decode_proof(unknown); }, "unsupported proof profile");
     b.push_back(0);
     rejected([&] { packed::decode_spend(b); }, "trailing spend bytes");
     auto p = s.input.proof;

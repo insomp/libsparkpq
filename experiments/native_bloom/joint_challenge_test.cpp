@@ -46,7 +46,7 @@ struct Output {
     size_t round;
 };
 
-Output prove(const Example& ex, const Seed& intent, size_t start) {
+Output prove(const Example& ex, const Seed& intent, size_t start, bool compact=false) {
     const Bytes msg(intent.begin(),intent.end());
     for (size_t round=start; round<start+512; ++round) {
         std::barrier exchange(3);
@@ -60,7 +60,7 @@ Output prove(const Example& ex, const Seed& intent, size_t start) {
                     return commits;
                 }, [&] {
                     return sign(ex.pp,ex.rings[slot],ex.digests[slot],0,ex.keys[slot].sk,msg,coins(round,slot));
-                });
+                },compact);
             });
         }
         Output out{};
@@ -81,11 +81,36 @@ Output prove(const Example& ex, const Seed& intent, size_t start) {
     throw std::runtime_error("all joint rounds rejected");
 }
 
-bool verify_example(const Example& ex, const Output& out, const Seed& intent) {
+// Locate tv[1] using the original canonical bit layout. The three variable
+// z3 fields end at arbitrary bit offsets; deleting whole bytes would shift
+// prefix bits incorrectly for typical proofs.
+Bytes omit_second_tv(const Params& p, const Bytes& body) {
+    constexpr size_t projection=256, garbage_rows=4;
+    size_t pos=(p.ncm+1+projection/D)*D*32;
+    auto bit=[&](size_t at) {return (body.at(at/8)>>(at%8))&1u;};
+    const auto variance=337*(p.m*D+p.k+2);
+    unsigned rice=0;
+    while ((uint64_t(1)<<(2*(rice+1)))<=variance) ++rice;
+    for (size_t j=0;j<projection;++j) {
+        bool nonzero=false;
+        while (bit(pos++)) nonzero=true;
+        for (unsigned k=0;k<rice;++k) if (bit(pos++)) nonzero=true;
+        if (nonzero) ++pos;
+    }
+    pos+=(p.k+garbage_rows+1)*D*32+garbage_rows*(D-2)*32;
+    const size_t skipped=D*32;
+    check(pos+skipped<=body.size()*8,"invalid reference prefix");
+    Bytes result(body.size()-skipped/8);
+    for(size_t i=0;i<result.size()*8;++i)
+        result[i/8]|=uint8_t(bit(i+(i>=pos?skipped:0))<<(i%8));
+    return result;
+}
+
+bool verify_example(const Example& ex, const Output& out, const Seed& intent, bool compact=false) {
     const Bytes msg(intent.begin(),intent.end());
     return joint::verify(intent,out.shared,[&](size_t i) {
         return verify(ex.pp,ex.rings[i],ex.digests[i],msg,{out.tags[i],out.bodies[i]});
-    });
+    },compact);
 }
 }
 
@@ -97,6 +122,20 @@ int main() try {
     check(verify_example(ex,a,intent) && verify_example(ex,b,intent),"joint transcript rejected");
     const Bytes msg(intent.begin(),intent.end());
     check(!verify(ex.pp,ex.rings[0],ex.digests[0],msg,{a.tags[0],a.bodies[0]}),"component verified standalone");
+    // Run the same three processes' mathematical transcripts with identical
+    // masks, key material and round index. Only the response encoding varies.
+    auto compact=prove(ex,intent,a.round,true);
+    check(verify_example(ex,compact,intent,true),"compact verification failed");
+    check(compact.round==a.round && compact.shared==a.shared && compact.tags==a.tags,
+          "shared challenge or statement changed");
+    for (size_t i=0;i<3;++i)
+        check(omit_second_tv(ex.pp.prm,a.bodies[i])==compact.bodies[i],
+              "legacy compact differential mismatch");
+    check(!verify_example(ex,compact,intent) && !verify_example(ex,a,intent,true),
+          "accepted different proof layout");
+    auto compact_bad=compact;
+    compact_bad.bodies[1].back()^=1;
+    check(!verify_example(ex,compact_bad,intent,true),"corrupted compact response accepted");
     auto bad=a; bad.shared[0]^=1;
     check(!verify_example(ex,bad,intent),"altered challenge accepted");
     check(!verify_example(ex,a,coins(0,5)),"changed statement accepted");
@@ -105,5 +144,5 @@ int main() try {
     bad=a; std::swap(bad.bodies[1],bad.bodies[2]);
     check(!verify_example(ex,bad,intent),"reordered components accepted");
     check(!joint::verify(intent,a.shared,[](size_t){ return true; }),"missing verifier accepted");
-    std::cout<<"PASS shared-challenge positive=2 negative=6 rounds="<<a.round<<","<<b.round-a.round<<"\n";
+    std::cout<<"PASS shared-challenge positive=3 negative=9 compact_bytes_saved=768 rounds="<<a.round<<","<<b.round-a.round<<"\n";
 } catch (const std::exception& e) { std::cerr<<e.what()<<"\n"; return 1; }

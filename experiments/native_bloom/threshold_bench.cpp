@@ -134,6 +134,18 @@ unsigned benchmark_recursion() {
     check(k <= 7, "benchmark recursion must be in 0..7");
     return unsigned(k);
 }
+unsigned proof_version() {
+    const char* setting=std::getenv("SPARKPQ_PROOF_VERSION");
+    const auto version=setting ? integer(setting) : 2;
+    check(version==1 || version==2,"packed proof version must be 1 or 2");
+    return unsigned(version);
+}
+Bytes reviewed_context(Bytes context,unsigned version) {
+    // The first format stored the context directly. These approvals authorize
+    // JFS1 only. JFS2 records the chosen version in the local device approval.
+    if(version==2) context.insert(context.end(),{'J','F','S','2'});
+    return context;
+}
 bool synthetic_cover() {
     const char* mode = std::getenv("SPARKPQ_BENCH_COVER");
     if (!mode || std::string_view(mode) == "periodic") return false;
@@ -197,7 +209,7 @@ Bytes get_field(const Bytes& in,size_t& off) {
 Bytes signer_request(const wire::Context& ctx,const std::vector<th::FundedCoin>& ring,
                      const wire::Spend& tx,unsigned pos,const Seed& mask) {
 #ifdef SPARKPQ_PACKED_THRESHOLD
-    Bytes out{'T','4','D','R',1,uint8_t(pos),uint8_t(ring.size())};
+    Bytes out{'T','4','D','R',uint8_t(tx.version),uint8_t(pos),uint8_t(ring.size())};
 #else
     Bytes out{'T','3','D','R',1,uint8_t(pos),uint8_t(ring.size())};
 #endif
@@ -224,7 +236,7 @@ void device(const std::string& mode,const Seed& chain,const fs::path& dir) {
     }
 #ifdef SPARKPQ_PACKED_THRESHOLD
     const auto request=packed_device::receive(STDIN_FILENO);
-    check(request.size()>=7 && std::equal(request.begin(),request.begin()+5,Bytes{'T','4','D','R',1}.begin()),"device request magic");
+    check(request.size()>=7 && std::equal(request.begin(),request.begin()+4,Bytes{'T','4','D','R'}.begin()),"device request magic");
 #else
     const auto request=read_fd(STDIN_FILENO);
     check(request.size()>=7 && std::equal(request.begin(),request.begin()+5,Bytes{'T','3','D','R',1}.begin()),"device request magic");
@@ -234,12 +246,19 @@ void device(const std::string& mode,const Seed& chain,const fs::path& dir) {
     const auto ctx_bytes=get_field(request,off);
     const auto ctx=wire::decode_context(ctx_bytes);check(ctx.chain==chain,"incorrect device chain");
     const auto approved=load(dir/"approved-context.bin","device has no approved spend context");
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    const unsigned version=request[4];
+    check(version==proof_version(),"device does not allow requested proof version");
+    check(approved==reviewed_context(ctx_bytes,version),"device has not approved this proof version and spend context");
+#else
     check(approved==ctx_bytes,"device has not approved this destination, fee and context");
+#endif
     std::vector<th::FundedCoin> ring;
     for(unsigned i=0;i<count;++i)ring.push_back(wire::decode_coin(get_field(request,off)));
     wire::Spend tx;
     const auto packed_tag=get_field(request,off);
 #ifdef SPARKPQ_PACKED_THRESHOLD
+    tx.version=version;
     tx.input.tag=wire::unpack_tag(packed_tag);
 #else
     check(packed_tag.size()==32,"invalid tag");
@@ -272,7 +291,7 @@ void device(const std::string& mode,const Seed& chain,const fs::path& dir) {
     try {
         response=bloom::joint::prove_part(pos+1,digest,exchange,[&] {
             return th::approve(suite,key.sk,mask,expected,digest,random_seed());
-        });
+        },version==2);
         check(!response.empty(),"empty device response");
     } catch(const bloom::joint::Retry&) {
         // An empty response is a retry. The coordinating process discards
@@ -348,6 +367,7 @@ void spend(const Proposal& p) {
     th::MaskWitness masks{};masks.slots=p.slots;
     wire::Spend tx{};
 #ifdef SPARKPQ_PACKED_THRESHOLD
+    tx.version=proof_version();
     tx.input.tag=th::packed::tag(suite,owned->owner.coin,owned->owner.secret);
 #else
     tx.input.tag=suite.tag(owned->owner.secret);
@@ -390,14 +410,14 @@ void spend(const Proposal& p) {
             std::array<Bytes,3> bodies;
             bodies[0]=bloom::joint::prove_part(0,digest,exchange,[&] {
                 return th::packed::sign_member(suite,p.ring,{p.index,owned->owner,opening},
-                        tx.input,tx.auth_keys,masks,bytes(digest),random_seed(),k,synthetic);
-            });
+                        tx.input,tx.auth_keys,masks,bytes(digest),random_seed(),k,synthetic,tx.version==2);
+            },tx.version==2);
             bodies[1]=first.read();
             bodies[2]=second.read();
             first.finish();
             second.finish();
             if(bodies[1].empty() || bodies[2].empty()) throw bloom::joint::Retry();
-            tx.input.proof=wire::encode_proof(common,bodies);
+            tx.input.proof=wire::encode_proof(common,bodies,tx.version);
             break;
         } catch(const bloom::joint::Retry&) {
             // Worker destructors cancel and reap both peers before the next
@@ -427,8 +447,8 @@ void spend(const Proposal& p) {
 #ifdef SPARKPQ_PACKED_THRESHOLD
     const size_t positions=size_t(bloom::D)<<(3*k);
     const auto proof=wire::decode_proof(decoded.input.proof);
-    std::cout<<"ring_notes,column_positions,cover,member_body_bytes,device0_body_bytes,device1_body_bytes,proof_bytes,wire_bytes,attempts,prove_ms,verify_ms,tag\n";
-    std::cout<<p.ring.size()<<","<<positions<<","<<(synthetic?"distinct":"periodic")<<","
+    std::cout<<"proof_version,ring_notes,column_positions,cover,member_body_bytes,device0_body_bytes,device1_body_bytes,proof_bytes,wire_bytes,attempts,prove_ms,verify_ms,tag\n";
+    std::cout<<unsigned(proof.version)<<","<<p.ring.size()<<","<<positions<<","<<(synthetic?"distinct":"periodic")<<","
              <<proof.bodies[0].size()<<","<<proof.bodies[1].size()<<","<<proof.bodies[2].size()<<","<<tx.input.proof.size()<<","<<encoded.size()
              <<","<<attempts<<","<<prove_ms<<","<<verify_ms<<","<<hex(tag_bytes(tx.input.tag))<<"\n";
 #else
@@ -450,18 +470,22 @@ void controls(const wire::Context& ctx,const std::vector<th::FundedCoin>& ring,c
     auto altered=proof;
     altered.shared[0]^=1;
     auto bad=good;
-    bad.input.proof=wire::encode_proof(altered.shared,altered.bodies);
+    bad.input.proof=wire::encode_proof(altered.shared,altered.bodies,proof.version);
     check(!verify(ctx,bad),"modified joint challenge accepted");
     for(size_t i=0;i<proof.bodies.size();++i) {
         altered=proof;
         altered.bodies[i].back()^=1;
-        bad.input.proof=wire::encode_proof(altered.shared,altered.bodies);
+        bad.input.proof=wire::encode_proof(altered.shared,altered.bodies,proof.version);
         check(!verify(ctx,bad),"modified response accepted");
     }
     altered=proof;
     altered.bodies[2]=altered.bodies[1];
-    bad.input.proof=wire::encode_proof(altered.shared,altered.bodies);
+    bad.input.proof=wire::encode_proof(altered.shared,altered.bodies,proof.version);
     check(!verify(ctx,bad),"duplicated device response accepted");
+    bad=good;
+    bad.version=3-proof.version;
+    bad.input.proof=wire::encode_proof(proof.shared,proof.bodies,bad.version);
+    check(!verify(ctx,bad),"proof accepted after version relabeling");
     bad=good;
     bad.auth_keys[1]=bad.auth_keys[0];
     check(!verify(ctx,bad),"duplicate authorization key accepted");
@@ -515,8 +539,15 @@ void run(int argc,char** argv) {
     else if(mode=="approve-context" && argc==6) {
         const auto encoded=load(argv[3]);const auto ctx=wire::decode_context(encoded);
         check(ctx.destination==unhex(argv[4]) && ctx.fee==integer(argv[5]),"device operator destination or fee mismatch");
+#ifdef SPARKPQ_PACKED_THRESHOLD
+        const auto version=proof_version();
+        save(fs::path(argv[2])/"approved-context.bin",reviewed_context(encoded,version),0600);
+        std::cout<<"Approved JFS"<<version<<" public principal ";
+#else
         save(fs::path(argv[2])/"approved-context.bin",encoded,0600);
-        std::cout<<"Approved public principal "<<ctx.principal<<", fee "<<ctx.fee<<", script "<<hex(ctx.destination)<<"\n";
+        std::cout<<"Approved public principal ";
+#endif
+        std::cout<<ctx.principal<<", fee "<<ctx.fee<<", script "<<hex(ctx.destination)<<"\n";
     }
     else if((mode=="spend" && argc>=13)||((mode=="spendctx"||mode=="spendctx-reviewed") && argc>=9)){
         Proposal p;

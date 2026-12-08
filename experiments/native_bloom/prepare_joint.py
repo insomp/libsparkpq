@@ -28,4 +28,15 @@ replace("for (auto& v : cseed) v = uint8_t(br.bits(8));",
         "if (joint::detail::verifying()) cseed = *joint::detail::active->common;\n"
         "    else for (auto& v : cseed) v = uint8_t(br.bits(8));")
 replace("return check == cseed;", "return joint::detail::capture(check, cseed);")
+# In compact joint bodies the verifier recovers the second polynomial of
+# tv from its existing public quadratic check. All three original hash inputs
+# (w, tv[0], tv[1]) are identical. Legacy wire and standalone paths retain it.
+replace("bw.polys(tv);",
+        "if (joint::detail::compact()) bw.polys(PolyVec{tv[0]}); else bw.polys(tv);")
+replace("const PolyVec tv = br.polys(2);",
+        "PolyVec tv = br.polys(joint::detail::compact() ? 1 : 2);")
+replace("if (poly_sub(C.F(Z1, zm, c), f) != tv[1]) return false;",
+        "const Poly expected_tv = poly_sub(C.F(Z1, zm, c), f);\n"
+        "    if (joint::detail::compact()) tv.push_back(expected_tv);\n"
+        "    else if (expected_tv != tv[1]) return false;")
 source.write_text(text)

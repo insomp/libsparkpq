@@ -1,4 +1,5 @@
 #include "threshold_packed.hpp"
+#include "threshold_wire.hpp"
 #include <bloom/shake.h>
 #include <algorithm>
 #include <array>
@@ -52,7 +53,24 @@ Vector reference(const n::Coin& coin,const bloom::SecretKey& owner){
     return total;
 }
 }
+void check_remainder_encoding(){
+    // Enumerate all 256 possible bit patterns subject to the correction
+    // equation for each public bucket. Every residue belongs to one bucket.
+    std::array<int,bloom::P> canonical;
+    canonical.fill(-1);
+    for(unsigned bucket=0;bucket<256;++bucket){
+        for(unsigned e=0;e<256;++e){
+            unsigned d=(bucket==255 && e>=128);
+            unsigned y=256*bucket+e-99*d;
+            check(y<bloom::P,"weighted remainder wrapped modulo p");
+            check(canonical[y]==-1 || canonical[y]==int(bucket),"duplicate nullifier bucket");
+            canonical[y]=int(bucket);
+        }
+    }
+    for(unsigned y=0;y<bloom::P;++y) check(canonical[y]==int(y/256),"incomplete bucket");
+}
 int main()try{
+    check_remainder_encoding();
     n::OfflineSuite suite(seed(1));
     const auto master=suite.master(seed(2));
     std::vector<n::Owned> owners;
@@ -63,7 +81,7 @@ int main()try{
     for(unsigned attempt=0;owners.size()<2;++attempt){
         check(attempt<1024,"top-bucket boundary fixture");
         auto sk=suite.spend_key(master.sk,seed(10+attempt));
-        auto opening=suite.values().blind(1000,seed(2000+attempt));
+        auto opening=suite.values().blind(t::wire::fixed_principal,seed(2000+attempt));
         n::Coin coin{suite.public_key(sk),suite.values().commit(opening),{4,1,uint8_t(attempt)}};
         const auto words=reference(coin,sk);
         const auto bins=p::tag(suite,coin,sk);
@@ -79,7 +97,7 @@ int main()try{
         cover.push_back({coin,roles});
         owners.push_back({coin,opening,sk});
     }
-    n::SpendWitness w{0,owners[0],suite.values().blind(1000,seed(5000))};
+    n::SpendWitness w{0,owners[0],t::wire::refresh(suite,t::wire::fixed_principal)};
     n::Input in{p::tag(suite,w.owner.coin,w.owner.secret),suite.values().commit(w.refreshed),{}};
     check(in.tag!=p::tag(suite,owners[1].coin,owners[1].secret),"separate incoming tags");
     t::MaskWitness masks{{0,1},{seed(4000),seed(4001)},{seed(6000),seed(6001)}};
@@ -89,40 +107,56 @@ int main()try{
     const auto msg=p::transcript(auth,tx);
     auto ring=p::ring(suite,cover,in,auth);
     const auto hash=bloom::ring_digest(ring);
-    auto [index,key]=p::witness(suite,cover,w,in,auth,masks);
-    auto pp=p::parameters(suite,in.tag);
-    auto prove=[&](const auto& parameters,const auto& secret,size_t col,unsigned randomness){
-        auto sig=bloom::sign(parameters,ring,hash,col,secret,msg,seed(randomness));
-        check(sig.tag.empty() && !sig.proof.empty(),"raw packed proof");
-        return sig;
-    };
-    const auto good=prove(pp,key,index,7000);
-    in.proof=good.proof;
-    check(p::verify_member(suite,cover,in,auth,tx),"public packed proof");
-    check(!bloom::verify(pp,ring,hash,msg,prove(pp,key,6,7001)),"wrong selected funded row");
-    auto wrong=key;
-    wrong.s[pp.packed_gate.inputs*D]^=1;
-    check(!bloom::verify(pp,ring,hash,msg,prove(pp,wrong,index,7002)),"counterfeit coin input");
-    wrong=key;
-    const auto pos=pp.packed_gate.inputs*D;
-    wrong.s[pos]+=2;
-    wrong.s[pos+D]-=1;
-    check(!bloom::verify(pp,ring,hash,msg,prove(pp,wrong,index,7003)),"nonbinary packed lane alias");
-    wrong=key;
-    wrong.s[(pp.packed_gate.remainders+16)*D]^=1;
-    check(!bloom::verify(pp,ring,hash,msg,prove(pp,wrong,index,7004)),"counterfeit role mask");
-    // The modular product alone admits this alias. Its remainder exceeds the
-    // canonical ceiling of the final bucket, which the verifier must enforce.
-    auto fake=in.tag;fake[wrap]=255;
-    auto capped=p::parameters(suite,fake);
-    wrong=key;
-    const auto residue=reference(w.owner.coin,w.owner.secret)[wrap];
-    const auto r=uint32_t(residue)+prime-255*256;
-    check(r>=157 && r<=255,"top-bucket alias fixture");
-    for(size_t i=0;i<8;++i){
-        wrong.s[(capped.packed_gate.remainders+i)*D+wrap]=(r>>i)&1;
-        wrong.s[(capped.packed_gate.remainders+8+i)*D+wrap]=0;
+    for(bool optimized:{false,true}) {
+        auto [index,key]=p::witness(suite,cover,w,in,auth,masks,optimized);
+        auto pp=p::parameters(suite,in.tag,0,optimized);
+        auto prove=[&](const auto& parameters,const auto& secret,size_t col,unsigned randomness){
+            auto sig=bloom::sign(parameters,ring,hash,col,secret,msg,seed(randomness));
+            check(sig.tag.empty() && !sig.proof.empty(),"raw packed proof");
+            return sig;
+        };
+        const auto good=prove(pp,key,index,7000);
+        in.proof=good.proof;
+        check(p::verify_member(suite,cover,in,auth,tx,0,false,optimized),"public packed proof");
+        check(!p::verify_member(suite,cover,in,auth,tx,0,false,!optimized),"cross-profile body accepted");
+        if(optimized){
+            check(pp.prm.m==258,"specialized witness width");
+            auto changed=in;changed.refreshed[0]=(changed.refreshed[0]+1)%bloom::P;
+            check(!p::verify_member(suite,cover,changed,auth,tx,0,false,true),"wrong public refresh");
+            auto wrong_unit=key;wrong_unit.s[n::OFFLINE_KEY*D]=0;
+            check(!bloom::verify(pp,ring,hash,msg,prove(pp,wrong_unit,index,7100)),"missing public unit");
+            const auto ordinary=std::find_if(in.tag.begin(),in.tag.end(),[](auto t){return t!=255;});
+            check(ordinary!=in.tag.end(),"ordinary bucket fixture");
+            auto wrong_correction=key;
+            wrong_correction.s[pp.packed_gate.top_correction*D+(ordinary-in.tag.begin())]=1;
+            check(!bloom::verify(pp,ring,hash,msg,prove(pp,wrong_correction,index,7101)),"unauthorized correction");
+        }
+        check(!bloom::verify(pp,ring,hash,msg,prove(pp,key,6,7001)),"wrong selected funded row");
+        auto wrong=key;
+        wrong.s[pp.packed_gate.inputs*D]^=1;
+        check(!bloom::verify(pp,ring,hash,msg,prove(pp,wrong,index,7002)),"counterfeit coin input");
+        wrong=key;
+        const auto pos=pp.packed_gate.inputs*D;
+        wrong.s[pos]+=2;
+        wrong.s[pos+D]-=1;
+        check(!bloom::verify(pp,ring,hash,msg,prove(pp,wrong,index,7003)),"nonbinary packed lane alias");
+        wrong=key;
+        wrong.s[(pp.packed_gate.remainders+(optimized?9:16))*D]^=1;
+        check(!bloom::verify(pp,ring,hash,msg,prove(pp,wrong,index,7004)),"counterfeit role mask");
+        // The modular product alone admits this alias. Its remainder exceeds the
+        // canonical ceiling of the final bucket, which the verifier must enforce.
+        auto fake=in.tag;fake[wrap]=255;
+        auto capped=p::parameters(suite,fake,0,optimized);
+        wrong=key;
+        const auto residue=reference(w.owner.coin,w.owner.secret)[wrap];
+        const auto r=uint32_t(residue)+prime-255*256;
+        check(r>=157 && r<=255,"top-bucket alias fixture");
+        for(size_t i=0;i<8;++i){
+            wrong.s[(capped.packed_gate.remainders+i)*D+wrap]=(r>>i)&1;
+            if(!optimized) wrong.s[(capped.packed_gate.remainders+8+i)*D+wrap]=0;
+        }
+        if(optimized) wrong.s[capped.packed_gate.top_correction*D+wrap]=0;
+        check(!bloom::verify(capped,ring,hash,msg,prove(capped,wrong,index,7005)),"top-bucket overflow accepted");
     }
-    check(!bloom::verify(capped,ring,hash,msg,prove(capped,wrong,index,7005)),"top-bucket overflow accepted");
     std::cout<<"PASS independent tag, funded role, hidden input and canonical upper bucket controls\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

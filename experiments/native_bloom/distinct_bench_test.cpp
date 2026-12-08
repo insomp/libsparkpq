@@ -34,9 +34,15 @@ void test(unsigned k) {
         ring.coeffs.insert(ring.coeffs.end(),key.pk.begin(),key.pk.end());
     }
     const auto original=ring.coeffs;
+    // Compare the old serial recursive folds to the bounded per-ring schedule.
+    auto serial=ring;
     const auto a=Clock::now();
     distinct_note_ring_for_size_bench(ring,k,2);
     const auto b=Clock::now();
+    {
+        DistinctBenchWorkerScope budget(1);
+        distinct_note_ring_for_size_bench(serial,k,2);
+    }
     const auto digest=ring_digest(ring);
     const auto notes=ring.size()/8;
     const size_t index=5*notes+1;
@@ -44,6 +50,11 @@ void test(unsigned k) {
     const auto c=Clock::now();
     check(verify(pp,ring,digest,{},sig),"public verification failed");
     const auto d=Clock::now();
+    check(serial.distinct_recursive_workers==1 && ring.distinct_recursive_workers==4,
+          "per-ring recursion worker settings");
+    const auto serial_sig=sign(pp,serial,ring_digest(serial),index,owner.sk,{},Seed{18});
+    check(serial_sig.proof==sig.proof && serial_sig.tag==sig.tag &&
+          verify(pp,serial,digest,{},sig),"serial/parallel proof or verification mismatch");
     if(k<=2){
         auto dense=materialize_distinct_size_bench(ring);
         for(size_t i=0;i<2;++i) for(size_t band=0;band<8;++band){
@@ -64,6 +75,6 @@ void test(unsigned k) {
 }
 }
 int main(int argc,char**argv) try {
-    if(argc==1){test(1);test(2);}
+    if(argc==1){test(1);test(2);test(4);}
     else test(unsigned(std::stoul(argv[1])));
 } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}

@@ -52,9 +52,10 @@ void fields(Writer& w, const Spend& s) {
 constexpr std::array<size_t, 3> limits{member_proof_limit, wire::approval_limit, wire::approval_limit};
 }
 
-Bytes encode_proof(const Seed& shared, const std::array<Bytes, 3>& bodies) {
+Bytes encode_proof(const Seed& shared, const std::array<Bytes, 3>& bodies, unsigned version) {
+    require(version == 1 || version == 2, "unknown joint proof version");
     Writer w;
-    w.header("JFS1");
+    w.header(version == 1 ? "JFS1" : "JFS2");
     w.raw(shared);
     for (size_t i = 0; i < bodies.size(); ++i) w.field(bodies[i], limits[i]);
     return std::move(w.data);
@@ -63,8 +64,11 @@ Bytes encode_proof(const Seed& shared, const std::array<Bytes, 3>& bodies) {
 Proof decode_proof(const Bytes& bytes) {
     require(bytes.size() <= joint_proof_limit, "joint proof length");
     Reader r{bytes};
-    r.header("JFS1");
+    r.header("JFS");
     Proof p;
+    const auto suffix = r.number(1);
+    require(suffix == '1' || suffix == '2', "unknown joint proof version");
+    p.version = unsigned(suffix - '0');
     p.shared = r.seed();
     for (size_t i = 0; i < p.bodies.size(); ++i) p.bodies[i] = r.field(limits[i]);
     r.end();
@@ -72,7 +76,7 @@ Proof decode_proof(const Bytes& bytes) {
 }
 
 Bytes encode_spend(const Spend& s) {
-    decode_proof(s.input.proof);
+    require(decode_proof(s.input.proof).version == s.version, "joint proof version mismatch");
     Writer w;
     w.header("T4SP");
     fields(w, s);
@@ -92,7 +96,7 @@ Spend decode_spend(const Bytes& bytes) {
     require(s.auth_keys[0] != s.auth_keys[1], "duplicate packed signer");
     s.input.proof = r.field(joint_proof_limit);
     r.end();
-    decode_proof(s.input.proof);
+    s.version = decode_proof(s.input.proof).version;
     return s;
 }
 
@@ -102,7 +106,8 @@ Seed intent_seed(const OfflineSuite& suite, const Context& c,
     require(suite.seed() == OfflineSuite::suite_id(setup_seed(c.chain)), "packed suite mismatch");
     require(!ring.empty() && ring.size() <= max_funded_records, "packed funded count");
     Writer w;
-    w.header("FiroPQ/packed-2of3/spend-intent/v1");
+    require(s.version == 1 || s.version == 2, "unknown joint proof version");
+    w.header(s.version == 1 ? "FiroPQ/packed-2of3/spend-intent/v1" : "FiroPQ/packed-2of3/spend-intent/v2");
     if (k) {
         w.header(synthetic ? "/benchmark-distinct-synthetic-role-columns/v1" : "/benchmark-periodic-role-columns/v1");
         w.number(k, 1);
@@ -126,13 +131,15 @@ bool verify_benchmark(const OfflineSuite& suite, const Context& ctx,
     try {
         const auto intent = intent_seed(suite, ctx, cover, s, k, synthetic);
         const auto proof = decode_proof(s.input.proof);
+        require(proof.version == s.version, "joint proof version mismatch");
+        const bool optimized = s.version == 2;
         return bloom::joint::verify(intent, proof.shared, [&](size_t slot) {
             if (slot)
                 return verify_approval(suite, s.auth_keys[slot - 1], intent, proof.bodies[slot]);
             Input membership{s.input.tag, s.input.refreshed, proof.bodies[0]};
             return packed::verify_member(suite, cover, membership, s.auth_keys,
-                                         Bytes(intent.begin(), intent.end()), k, synthetic);
-        });
+                                         Bytes(intent.begin(), intent.end()), k, synthetic, optimized);
+        }, optimized);
     } catch (const std::exception&) {
         return false;
     }

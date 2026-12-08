@@ -6,6 +6,7 @@ namespace distinct_cover_bench {
 constexpr size_t column_width = 9 * D;
 constexpr uint16_t marker = 39173;
 using Cache = std::vector<uint8_t>;
+thread_local unsigned recursive_workers=4;
 
 template <typename F>
 void parallel_ranges(size_t count, const F& operation) {
@@ -127,6 +128,15 @@ std::vector<uint16_t> first_fold(const Ring& ring,std::span<const uint16_t> phi)
 }
 } // namespace distinct_cover_bench
 
+DistinctBenchWorkerScope::DistinctBenchWorkerScope(unsigned workers)
+    : previous_(distinct_cover_bench::recursive_workers) {
+    if (workers<1 || workers>4) throw std::invalid_argument("distinct recursion worker budget must be 1..4");
+    distinct_cover_bench::recursive_workers=workers;
+}
+DistinctBenchWorkerScope::~DistinctBenchWorkerScope() {
+    distinct_cover_bench::recursive_workers=previous_;
+}
+
 void distinct_note_ring_for_size_bench(Ring& ring,unsigned k,size_t funded_count) {
     using namespace distinct_cover_bench;
     if(k<1 || k>7 || ring.nd!=column_width || ring.size()!=D ||
@@ -141,6 +151,7 @@ void distinct_note_ring_for_size_bench(Ring& ring,unsigned k,size_t funded_count
     }
     ring.distinct_bench_notes=(size_t(D)<<(3*k))/8;
     ring.distinct_bench_funded=funded_count;
+    ring.distinct_recursive_workers=recursive_workers;
     ring.distinct_bench_packed=packed_octets(k,ring.distinct_bench_notes);
 }
 

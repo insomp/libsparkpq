@@ -2,11 +2,13 @@
 
 This research suite redeems a fixed-denomination note using any two of three independently keyed signers. A tracking wallet can scan a reusable address and open incoming notes. Each device checks an operator-approved context, derives its own diversified authorization key, and retains its signing secret in a separate process. Both approved roles must belong to the same hidden funded note.
 
+The second proof format, JFS2, specializes the fixed public amount and uses a shorter, canonically rounded membership witness. The verifier can read either proof version. A coin has one spent tag across both formats. [Paper-guided optimization and matched benchmarks](paper-optimization.md)
+
 The membership statement selects a record and an ordered pair of distinct roles. Its nine rows bind the tracking key, the funded and refreshed commitments, eight public input lanes packed into one row, and both role-key differences. To derive the tag, take eight binary polynomials from the public coin, multiply each by its corresponding linear image of the private tracking preimage, sum the products modulo 65437, then publish the 64 high bytes. The proof constrains the low bytes and their upper bounds, including the last partial bucket. Both pairs spending the same coin derive the same tag.
 
 The membership prover and two signing processes each commit before computing one shared terminal Fiat–Shamir challenge. The challenge binds the spend intent and the three ordered local prechallenge hashes. Each participant independently derives it. An abort restarts all three with fresh randomness. The wire stores one challenge and three response blocks. The verifier reconstructs all three transcripts and checks the common challenge. Approval keys, fee, exit, authenticated pool root and prevout are included in the intent.
 
-## Measurements
+## Original shared-challenge proof (JFS1)
 
 Two senders paid one offline address in each trial. AB spent the first note. AC then generated a fresh, cryptographically valid spend of that note at a new root with a different destination. The local ledger rejected its repeated tag. After B and C restored the tracking wallet from their backups, BC spent the second note. The regtest carrier and the scale fixtures are measured separately.
 
@@ -38,11 +40,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON \
 cmake --build build --parallel 2
 ctest --test-dir build --output-on-failure
 for k in 0 6; do
-  python3 experiments/native_bloom/threshold_bench.py --packed --recursion "$k" \
+  python3 experiments/native_bloom/threshold_bench.py --packed --proof-version 1 --recursion "$k" \
     --bin build/experiments/native_bloom/sparkpq_packed_threshold_bench --results "results-$k"
 done
 for k in 6 7; do
-  python3 experiments/native_bloom/threshold_bench.py --packed --cover distinct --recursion "$k" \
+  python3 experiments/native_bloom/threshold_bench.py --packed --proof-version 1 --cover distinct --recursion "$k" \
     --bin build/experiments/native_bloom/sparkpq_packed_threshold_bench --results "distinct-$k"
 done
 ```

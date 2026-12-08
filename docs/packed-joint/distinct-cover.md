@@ -17,7 +17,7 @@ Both runs used GCC 14.2.0, C++20 Release, Boost 1.89.0 and OpenSSL 3.5.9 on Linu
 
 ```sh
 for k in 6 7; do
-  python3 experiments/native_bloom/threshold_bench.py --packed --cover distinct --recursion "$k" \
+  python3 experiments/native_bloom/threshold_bench.py --packed --proof-version 1 --cover distinct --recursion "$k" \
     --bin build/experiments/native_bloom/sparkpq_packed_threshold_bench --results "distinct-k$k"
 done
 ```

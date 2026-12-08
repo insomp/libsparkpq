@@ -34,7 +34,7 @@ jobs:
       - name: Run packed funded and periodic size benchmarks
         run: |
           for k in 0 6; do
-            python3 experiments/native_bloom/threshold_bench.py --packed --recursion "$k" --bin build/experiments/native_bloom/sparkpq_packed_threshold_bench --results "build/packed-$k"
+            python3 experiments/native_bloom/threshold_bench.py --packed --mixed-versions --recursion "$k" --bin build/experiments/native_bloom/sparkpq_packed_threshold_bench --results "build/packed-$k"
           done
       - name: Run offline two-payment scenario
         run: |
