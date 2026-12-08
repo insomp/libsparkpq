@@ -1,0 +1,14 @@
+{
+  "suite": "v6",
+  "test": "sparkpq_shielded_values_v6_tests",
+  "scope": "Standalone two-row, three-input/four-output balance proof. Deterministic test seeds. No funded membership, authorization or transaction framing.",
+  "commitment_rows": 2,
+  "commitment_bytes": 256,
+  "binary_blinding_polynomials": 16,
+  "ring_degree": 64,
+  "value_proof_bytes": {
+    "initial": 35890,
+    "return": 35897
+  },
+  "stdout": "PASS v6 two-row commitments with shared r, three-asset shielded balances, reopening all three assets, two token-fee rejections, stablecoin substitution, context and canonical encodings. Proof bytes 35890 and 35897"
+}

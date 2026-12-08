@@ -1,0 +1,3 @@
+profile,witness_polys,depth,ajtai_polys,range_coordinates,implemented_q,q1_min_draft_N,q1_min_actual_N,q1_holds,q2_min_actual_N,q2_holds
+shielded-v6,315,0,316,20225,4294564873,22245379616,22246479565,0,723558947,1
+shielded-v6,315,7,323,20673,4294564873,22742103875,22743204015,0,723851528,1

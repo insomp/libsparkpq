@@ -1,6 +1,8 @@
 # libsparkpq — Spark PQ protocol research
 
-[Shielded FIRO, test USDC and test USDT payments with two independent signers](docs/shielded-three-assets/README.md)
+[Diversified two-of-three payments with separate nullifier keys, two-row commitments and three assets](docs/shielded-v6/README.md)
+
+[Previous three-asset suite and two-signer benchmark](docs/shielded-three-assets/README.md)
 
 [Packed Module-LWR tags, two-device joint proof and measured spend sizes](docs/packed-joint/README.md)
 
