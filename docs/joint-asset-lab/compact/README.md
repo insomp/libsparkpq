@@ -54,6 +54,10 @@ The three public roster keys are visible in each statement. Reusing those keys a
 
 The best median exceeds 20,480 bytes by 11,896 bytes. The two response vectors alone exceed that limit by 2,802 bytes. The 8 GiB packed-ring payment benchmark at 2^24 is separate from this experiment. This component does not establish same-index funded membership, private receipt and spend by a reusable offline recipient, per-note uniqueness of a spend tag, or a distributed proving protocol in which key holders retain their shares. Combining the isolated measurements would not give a valid joint-payment benchmark.
 
+### Rerun alongside the funded two-signer experiment
+
+With the funded JFS2 changes present, all 36 standalone two-asset proofs verified over four profiles and the signer pairs AB, AC and BC. Nine fresh proofs per profile gave median sizes of 39,152 B for native v1, 35,647 B for native v2, 35,613 B for hinted v1 and 32,368 B for hinted v2. Each requires a separate 1,324-byte public statement. The cases included a zero-change output, a balanced sum exceeding 64 bits, and rejection of swapped asset amounts that preserved the total. The hinted runs used the pinned external engine in the reproduction instructions. [Nine-sample measurements by profile](packed-joint-regression/summary.csv) · [All 36 samples](packed-joint-regression) · [Funded FIRO benchmark](../../packed-joint/paper-optimization.md)
+
 ## Replay frozen public vectors
 
 [Public vectors](public-vectors.zip) contains the first measured proof and statement from each profile and a SHA-256 manifest. No secret keys, openings or proving randomness are included. From the directory containing the archive:

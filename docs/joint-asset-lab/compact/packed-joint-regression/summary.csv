@@ -1,0 +1,5 @@
+suite,format,n,statement_B,min_B,median_B,max_B,total_statement_and_proof_median_B,median_prove_ms,median_verify_ms
+native,v1,9,1324,39143,39152,39173,40476,150.297,91.214
+native,v2,9,1324,35631,35647,35689,36971,150.249,77.9999
+hinted,v1,9,1324,35594,35613,35632,36937,192.467,104.447
+hinted,v2,9,1324,32348,32368,32395,33692,184.947,95.1775
