@@ -1,6 +1,11 @@
-// Compiled for the two distinct consensus wire versions. Keep legacy framing,
+// Compiled for distinct consensus wire versions. Keep legacy framing,
 // transcript domains and the version-specific coin/role relations explicit.
-#ifdef SPARKPQ_TRANSFER_V6
+#ifdef SPARKPQ_TRANSFER_V7
+#include "shielded_transfer_v7.hpp"
+#include "shielded_note_v6.hpp"
+#include "shared_tx_v7.hpp"
+#include "shielded_joint_v7.hpp"
+#elif defined(SPARKPQ_TRANSFER_V6)
 #include "shielded_transfer_v6.hpp"
 #include "shielded_note_v6.hpp"
 #else
@@ -19,7 +24,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#ifdef SPARKPQ_TRANSFER_V6
+#ifdef SPARKPQ_TRANSFER_V7
+namespace sparkpq::shielded::v7::transfer {
+namespace member = v6::member;
+namespace values = v6::values;
+#elif defined(SPARKPQ_TRANSFER_V6)
 namespace sparkpq::shielded::v6::transfer {
 #else
 namespace sparkpq::shielded::transfer {
@@ -28,10 +37,15 @@ namespace {
 namespace th=native_bloom::threshold;
 #ifdef SPARKPQ_TRANSFER_V6
 namespace wallet=sparkpq::shielded::v6::wallet;
+#ifdef SPARKPQ_TRANSFER_V7
+constexpr auto frame_magic="S3T3", request_magic="S7DR", worker_command="s7-device-worker";
+constexpr auto transfer_domain="SparkPQ/three-asset/shared-fold-transfer/v7";
+#else
 constexpr auto frame_magic="S3T2", request_magic="S6DR", worker_command="s6-device-worker";
 constexpr auto member_domain="SparkPQ/three-asset/member-part/v2";
 constexpr auto balance_domain="SparkPQ/three-asset/authorized-balance/v2";
 constexpr auto transfer_domain="SparkPQ/three-asset/shielded-transfer/v2";
+#endif
 #else
 namespace wallet=native_bloom::wallet;
 constexpr auto frame_magic="S3T1", request_magic="S3DR", worker_command="s3-device-worker";
@@ -46,7 +60,11 @@ using th::framing::nonzero;
 using th::framing::digest;
 using Clock=std::chrono::steady_clock;
 using Hashes=std::array<Seed,3>;
+#ifdef SPARKPQ_TRANSFER_V7
+constexpr size_t membership_max=3*256*1024;
+#else
 constexpr size_t membership_max=256*1024;
+#endif
 constexpr std::array<size_t,3> response_caps{256*1024,128*1024,128*1024};
 
 Seed fresh_seed() {
@@ -115,6 +133,7 @@ values::Commitments commitments(const Transfer& tx) {
     return result;
 }
 
+#ifndef SPARKPQ_TRANSFER_V7
 Seed member_intent(const Seed& base,size_t i) {
     Writer w;w.header(member_domain);w.raw(base);w.number(i,1);
     return digest(w.data);
@@ -144,6 +163,8 @@ bool verify_joint(const OfflineSuite& suite,const Transfer& tx,const Seed& autho
     },true);
 }
 
+#endif
+
 Seed read_seed(const std::filesystem::path& name) {
     const int fd=::open(name.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
     require(fd>=0,"shielded device key or approved intent missing");
@@ -163,12 +184,15 @@ Seed read_seed(const std::filesystem::path& name) {
     return result;
 }
 
+#ifndef SPARKPQ_TRANSFER_V7
 Bytes request(size_t slot,const Seed& base,const Hashes& hashes,const AuthKeys& keys,const Seed& mask) {
     Writer w;w.header(request_magic);w.number(slot,1);w.raw(base);
     for(const auto& h:hashes)w.raw(h);
     for(const auto& key:keys)w.key(key);
     w.raw(mask);return std::move(w.data);
 }
+
+#endif
 
 Seed receive_seed(packed_device::Worker& peer) {
     const auto frame=peer.read();
@@ -190,7 +214,11 @@ void different_note_keys(const std::vector<FundedCoin>& ledger,const Transfer& t
 Bytes encode(const Transfer& tx) {
     Writer w;w.header(frame_magic);
     public_fields(w,tx);
+#ifdef SPARKPQ_TRANSFER_V7
+    w.field(tx.membership, membership_max);
+#else
     for(const auto& b:tx.members)w.field(b,membership_max);
+#endif
     w.raw(tx.common);
     for(size_t i=0;i<tx.responses.size();++i)w.field(tx.responses[i],response_caps[i]);
     require(w.data.size()<=wire_limit,"shielded transaction wire limit");
@@ -217,7 +245,11 @@ Transfer decode(const Bytes& data) {
         const auto b=r.take(wallet::shielded_note_bytes);
         out=wallet::decode_shielded_note(Bytes(b.begin(),b.end()));
     }
+#ifdef SPARKPQ_TRANSFER_V7
+    tx.membership = r.field(membership_max);
+#else
     for(auto& b:tx.members)b=r.field(membership_max);
+#endif
     tx.common=r.seed();
     for(size_t i=0;i<tx.responses.size();++i)tx.responses[i]=r.field(response_caps[i]);
     r.end();
@@ -252,6 +284,9 @@ void approve_device(const std::filesystem::path& directory,const Seed& base) {
     }
 }
 
+#ifdef SPARKPQ_TRANSFER_V7
+#include "shielded_transfer_v7_core.inc"
+#else
 void run_device(const Seed& chain,const std::filesystem::path& directory) {
     auto raw=packed_device::receive(STDIN_FILENO);
     Wipe wipe_request{raw};
@@ -385,4 +420,5 @@ bool verify(const OfflineSuite& suite,const Context& ctx,const std::vector<Funde
                     [&](const auto& c,const auto& a){return member::ring(ledger,c,a);},tx);
     }catch(const std::exception&){return false;}
 }
+#endif
 } // namespace sparkpq::shielded::transfer

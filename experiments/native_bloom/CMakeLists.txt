@@ -27,7 +27,7 @@ if(SPARKPQ_SANITIZERS)
 endif()
 add_executable(sparkpq_packed_verify_profile packed_verify_profile.cpp)
 target_link_libraries(sparkpq_packed_verify_profile PRIVATE sparkpq_bloom_experiment)
-foreach(test IN ITEMS joint_challenge periodic_bench distinct_bench packed_wire shielded_values shielded_member shielded_values_v6 shielded_member_v6)
+foreach(test IN ITEMS joint_challenge shielded_joint_v7 periodic_bench distinct_bench packed_wire shielded_values shielded_member shielded_values_v6 shielded_member_v6)
     add_executable(sparkpq_${test}_tests ${test}_test.cpp)
     target_link_libraries(sparkpq_${test}_tests PRIVATE sparkpq_bloom_experiment)
     add_test(NAME sparkpq_${test}_tests COMMAND sparkpq_${test}_tests)
@@ -92,6 +92,19 @@ if(SPARKPQ_BUILD_PQ_WALLET)
         add_executable(sparkpq_shielded_scale_v6_tests shielded_scale_v6_test.cpp)
         target_link_libraries(sparkpq_shielded_scale_v6_tests PRIVATE sparkpq_shielded_scale_v6)
         add_test(NAME sparkpq_shielded_scale_v6_tests COMMAND sparkpq_shielded_scale_v6_tests)
+        add_executable(sparkpq_common_ring_v7_tests common_ring_v7_test.cpp)
+        target_link_libraries(sparkpq_common_ring_v7_tests PRIVATE sparkpq_shielded_scale_v6)
+        add_test(NAME sparkpq_common_ring_v7_tests COMMAND sparkpq_common_ring_v7_tests)
+        add_executable(sparkpq_shielded_transfer_v7_tool shielded_transfer_tool.cpp)
+        target_compile_definitions(sparkpq_shielded_transfer_v7_tool PRIVATE SPARKPQ_TRANSFER_V6=1 SPARKPQ_TRANSFER_V7=1)
+        target_link_libraries(sparkpq_shielded_transfer_v7_tool PRIVATE sparkpq_bloom_wallet sparkpq_shielded_scale_v6)
+        add_test(NAME sparkpq_shielded_v7_controls
+                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shielded_v7_controls.py"
+                         $<TARGET_FILE:sparkpq_shielded_wallet_v6_tool> $<TARGET_FILE:sparkpq_shielded_transfer_v7_tool>
+                         $<TARGET_FILE:sparkpq_shielded_transfer_v6_tool>)
+        add_custom_target(sparkpq_shielded_v7_suite DEPENDS
+            sparkpq_shielded_wallet_v6_tool sparkpq_shielded_transfer_v6_tool sparkpq_shielded_transfer_v7_tool
+            sparkpq_common_ring_v7_tests sparkpq_shielded_joint_v7_tests sparkpq_shared_tx_v7_tests)
         add_executable(sparkpq_shielded_transfer_v6_tool shielded_transfer_tool.cpp)
         target_compile_definitions(sparkpq_shielded_transfer_v6_tool PRIVATE SPARKPQ_TRANSFER_V6=1)
         target_link_libraries(sparkpq_shielded_transfer_v6_tool PRIVATE sparkpq_bloom_wallet sparkpq_shielded_scale_v6)
@@ -144,7 +157,11 @@ add_test(NAME sparkpq_bloom_carrier_tests COMMAND sparkpq_bloom_carrier_tests)
 
 # Standalone joint asset/authorization constraint experiment.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(sparkpq_bloom_experiment PRIVATE shielded_transfer.cpp shielded_transfer_v6.cpp)
+    target_sources(sparkpq_bloom_experiment PRIVATE shielded_transfer.cpp shielded_transfer_v6.cpp
+        shared_tx_v7.cpp shielded_transfer_v7.cpp)
+    add_executable(sparkpq_shared_tx_v7_tests shared_tx_v7_test.cpp)
+    target_link_libraries(sparkpq_shared_tx_v7_tests PRIVATE sparkpq_bloom_experiment)
+    add_test(NAME sparkpq_shared_tx_v7_tests COMMAND sparkpq_shared_tx_v7_tests)
     add_library(sparkpq_joint_asset_lab STATIC joint_asset_lab.cpp)
     target_link_libraries(sparkpq_joint_asset_lab PUBLIC sparkpq_bloom_experiment)
     add_executable(sparkpq_joint_asset_lab_tool joint_asset_lab_tool.cpp)

@@ -47,7 +47,12 @@ jobs:
         run: |
           cmake --build build --parallel 2 --target sparkpq_shielded_values_tests sparkpq_shielded_member_tests sparkpq_shielded_wallet_tests sparkpq_shielded_scale_tests sparkpq_shielded_wallet_tool sparkpq_shielded_transfer_tool
           cmake --build build --parallel 2 --target sparkpq_shielded_values_v6_tests sparkpq_shielded_member_v6_tests sparkpq_shielded_wallet_v6_tests sparkpq_shielded_scale_v6_tests sparkpq_shielded_transfer_v6_tool sparkpq_shielded_wallet_v6_tool sparkpq_diversified_kyber_tests
-          ctest --test-dir build --output-on-failure -R '^sparkpq_(shielded_|diversified_kyber)' --no-tests=error
+          cmake --build build --parallel 2 --target sparkpq_shielded_v7_suite
+          ctest --test-dir build --output-on-failure -R '^sparkpq_(shielded_|diversified_kyber|.*v7)' --no-tests=error
+          python3 experiments/native_bloom/shielded_scale_v6_bench.py --proof-version 7 \
+            --bin-dir build/experiments/native_bloom --population 512 \
+            --funding-atoms 123456789 123456789 7000013 --usdc-change-atoms 1 \
+            --result build/shared-fold-three-asset.json
       - name: Run packed funded and periodic size benchmarks
         run: |
           for k in 0 6; do
@@ -69,3 +74,4 @@ jobs:
             build/packed-0/controls.txt
             build/packed-6/*.csv
             build/packed-6/controls.txt
+            build/shared-fold-three-asset.json

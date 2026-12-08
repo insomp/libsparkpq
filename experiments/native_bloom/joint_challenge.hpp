@@ -33,12 +33,11 @@ inline Seed challenge(const Seed& intent, const Precommits& commitments) {
 }
 
 namespace detail {
+using Terminal = std::function<Seed(const Seed&)>;
 struct State {
-    size_t slot;
-    const Seed& intent;
-    const Exchange* exchange;
+    const Terminal* derive;
     const Seed* common;
-    Precommits& commitments;
+    Seed* captured;
     bool compact;
     bool used = false;
 };
@@ -57,7 +56,7 @@ public:
     ~Scope() { active = nullptr; }
 };
 
-inline bool signing() { return active && active->exchange; }
+inline bool signing() { return active && active->derive; }
 inline bool verifying() { return active && active->common; }
 inline bool compact() { return active && active->compact; }
 
@@ -65,10 +64,7 @@ inline Seed prover_challenge(const Seed& local) {
     if (!active) return local;
     if (!signing() || active->used) throw std::logic_error("reused or invalid joint prover slot");
     active->used = true;
-    auto commitments = (*active->exchange)(local);
-    if (commitments[active->slot] != local)
-        throw std::invalid_argument("own commitment missing from public joint round");
-    return challenge(active->intent, commitments);
+    return (*active->derive)(local);
 }
 inline void rejected_response() {
     if (signing()) throw Retry();
@@ -76,9 +72,24 @@ inline void rejected_response() {
 inline bool capture(const Seed& precommit, const Seed& embedded) {
     if (!active) return precommit == embedded;
     if (!verifying() || active->used || embedded != *active->common) return false;
-    active->commitments[active->slot] = precommit;
+    *active->captured = precommit;
     active->used = true;
     return true;
+}
+template<class Prove>
+auto prove_with_challenge(const Terminal& derive, Prove prove, bool compact) {
+    State state{&derive, nullptr, nullptr, compact};
+    Scope scope(state);
+    auto body = prove();
+    if (!state.used) throw std::logic_error("no BLOOM transcript in joint signing slot");
+    return body;
+}
+
+template<class Check>
+bool verify_with_challenge(const Seed& common, Seed& local, Check check, bool compact) {
+    State state{nullptr, &common, &local, compact};
+    Scope scope(state);
+    return check() && state.used;
 }
 } // namespace detail
 
@@ -89,12 +100,12 @@ auto prove_part(size_t slot, const Seed& intent, const Exchange& exchange, Prove
                 bool compact = false) {
     if (slot >= Precommits{}.size() || !exchange)
         throw std::invalid_argument("invalid joint signing slot");
-    Precommits commitments{};
-    detail::State state{slot, intent, &exchange, nullptr, commitments, compact};
-    detail::Scope scope(state);
-    auto body = prove();
-    if (!state.used) throw std::logic_error("no BLOOM transcript in joint signing slot");
-    return body;
+    return detail::prove_with_challenge([&](const Seed& local) {
+        const auto commitments = exchange(local);
+        if (commitments[slot] != local)
+            throw std::invalid_argument("own commitment missing from public joint round");
+        return challenge(intent, commitments);
+    }, prove, compact);
 }
 
 // Each check_part invokes one full BLOOM verifier with the indicated public
@@ -105,9 +116,9 @@ bool verify(const Seed& intent, const Seed& common, CheckPart check_part, bool c
     try {
         Precommits commitments{};
         for (size_t slot = 0; slot < commitments.size(); ++slot) {
-            detail::State state{slot, intent, nullptr, &common, commitments, compact};
-            detail::Scope scope(state);
-            if (!check_part(slot) || !state.used) return false;
+            if (!detail::verify_with_challenge(common, commitments[slot],
+                                               [&] { return check_part(slot); }, compact))
+                return false;
         }
         return common == challenge(intent, commitments);
     } catch (const std::exception&) {

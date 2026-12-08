@@ -1,6 +1,11 @@
 #ifdef SPARKPQ_TRANSFER_V6
 #include "shielded_wallet_v6.hpp"
+#ifdef SPARKPQ_TRANSFER_V7
+#include "shielded_transfer_v7.hpp"
+#include "common_ring_v7.hpp"
+#else
 #include "shielded_transfer_v6.hpp"
+#endif
 #include "shielded_scale_v6.hpp"
 #else
 #include "shielded_wallet.hpp"
@@ -32,14 +37,22 @@ namespace nb = sparkpq::native_bloom;
 namespace shield = sparkpq::shielded::v6;
 namespace wallet = shield::wallet;
 using Note = shield::FundedCoin;
+#ifdef SPARKPQ_TRANSFER_V7
+constexpr std::string_view worker_command="s7-device-worker";
+#else
 constexpr std::string_view worker_command="s6-device-worker";
+#endif
 #else
 namespace shield = sparkpq::shielded;
 namespace wallet = nb::wallet;
 using Note = nb::threshold::FundedCoin;
 constexpr std::string_view worker_command="s3-device-worker";
 #endif
+#ifdef SPARKPQ_TRANSFER_V7
+namespace transfer = sparkpq::shielded::v7::transfer;
+#else
 namespace transfer = shield::transfer;
+#endif
 namespace member = shield::member;
 using nb::Bytes;
 using nb::Seed;
@@ -173,7 +186,13 @@ Plan read_plan(char** argv, const Bytes& random) {
     wallet::OfflineWallet tracker(as_seed(read_file(wallet_dir/"tracking.seed")),ctx.chain,p.suite);
     const auto& roster=address.roster;
 #endif
+#ifdef SPARKPQ_TRANSFER_V7
+    // exec this process image even if a new version replaces its installed path
+    // while a multi-round payment is being signed.
+    p.devices.executable="/proc/self/exe";
+#else
     p.devices.executable=fs::canonical("/proc/self/exe");
+#endif
     for (size_t j=0; j<2; ++j) {
         std::copy_n(random.begin()+32*j,32,p.devices.auth_masks[j].begin());
         p.devices.directories[j]=wallet_dir/("device-"+std::to_string(slots[j]));
@@ -242,13 +261,29 @@ std::optional<unsigned> bench_depth(int& argc,char** argv) {
     throw std::runtime_error("population must be a power of eight from 8 through 2^24");
 }
 
-void print_stats(const transfer::Transfer& tx,const transfer::Stats& stats,size_t frame_size) {
+#ifdef SPARKPQ_TRANSFER_V7
+void print_fold_counts(const sparkpq::shielded::v7::FoldMeasurement& measured) {
+    std::cout << ",\"shared_first_passes\":" << measured.first_passes
+              << ",\"shared_fold_levels\":" << measured.levels
+              << ",\"shared_first_columns\":" << measured.first_columns;
+}
+#endif
+
+void print_stats(const transfer::Transfer& tx,const transfer::Stats& stats,size_t frame_size
+#ifdef SPARKPQ_TRANSFER_V7
+                 ,const sparkpq::shielded::v7::FoldMeasurement& measured
+#endif
+                 ) {
     const auto sum=[](const auto& bodies) {
         size_t total=0;
         for (const auto& body:bodies) total+=body.size();
         return total;
     };
+#ifdef SPARKPQ_TRANSFER_V7
+    const size_t members=tx.membership.size();
+#else
     const size_t members=sum(tx.members);
+#endif
     const size_t responses=sum(tx.responses);
     std::cout << "{\"frame_bytes\":" << frame_size
               << ",\"proof_body_bytes\":" << members+responses+tx.common.size()
@@ -256,8 +291,14 @@ void print_stats(const transfer::Transfer& tx,const transfer::Stats& stats,size_
               << ",\"value_body_bytes\":" << tx.responses[0].size()
               << ",\"approval_body_bytes\":" << tx.responses[1].size()+tx.responses[2].size()
               << ",\"joint_attempts\":" << stats.joint_attempts
+#ifndef SPARKPQ_TRANSFER_V7
               << ",\"membership_ms\":" << stats.membership_ms
-              << ",\"joint_ms\":" << stats.joint_ms << "}\n";
+#endif
+              << ",\"joint_ms\":" << stats.joint_ms;
+#ifdef SPARKPQ_TRANSFER_V7
+    print_fold_counts(measured);
+#endif
+    std::cout << "}\n";
 }
 
 int run(int argc,char** argv) {
@@ -289,6 +330,9 @@ int run(int argc,char** argv) {
             if (drafting) create_file(argv[12],random);
             std::cout << hex(digest) << '\n';
         } else {
+#ifdef SPARKPQ_TRANSFER_V7
+            sparkpq::shielded::v7::FoldMeasurement measured;
+#endif
             transfer::Stats stats;
             if (population) {
                 auto ring=[&](const auto& ref,const auto& auth) {return population->ring(ref,auth);};
@@ -298,7 +342,11 @@ int run(int argc,char** argv) {
             }
             auto wire=transfer::encode(p.tx);
             create_file(argv[13],wire);
+#ifdef SPARKPQ_TRANSFER_V7
+            print_stats(p.tx,stats,wire.size(),measured);
+#else
             print_stats(p.tx,stats,wire.size());
+#endif
         }
         return 0;
     }
@@ -317,7 +365,12 @@ int run(int argc,char** argv) {
 #ifdef SPARKPQ_TRANSFER_V6
         std::cout << ",\"note_bytes\":" << wallet::shielded_note_bytes
                   << ",\"public_tag_bytes\":" << sizeof(member::PackedTag)
+#ifdef SPARKPQ_TRANSFER_V7
+                  << ",\"shared_membership_bytes\":" << tx.membership.size()
+                  << ",\"membership_bytes\":[" << tx.membership.size()
+#else
                   << ",\"membership_bytes\":[" << tx.members[0].size() << ',' << tx.members[1].size() << ',' << tx.members[2].size()
+#endif
                   << "],\"common_bytes\":" << tx.common.size()
                   << ",\"response_bytes\":[" << tx.responses[0].size() << ',' << tx.responses[1].size() << ',' << tx.responses[2].size() << ']';
 #endif
@@ -330,6 +383,9 @@ int run(int argc,char** argv) {
         auto tx=transfer::decode(read_file(argv[6]));
         const auto ledger=read_ledger(argv[5]);
         if (k) {
+#ifdef SPARKPQ_TRANSFER_V7
+            sparkpq::shielded::v7::FoldMeasurement measured;
+#endif
             using Clock=std::chrono::steady_clock;
             const auto begin=Clock::now();
             shield::scale::Population population(suite,ledger,*k);
@@ -338,7 +394,11 @@ int run(int argc,char** argv) {
             require(transfer::verify_benchmark(suite,ctx,population.size(),population.digest(),ring,tx),"benchmark transfer did not verify");
             const auto done=Clock::now();
             const std::chrono::duration<double,std::milli> setup=ready-begin, proof=done-ready;
-            std::cout<<"{\"population_ms\":"<<setup.count()<<",\"verify_ms\":"<<proof.count()<<"}\n";
+            std::cout<<"{\"population_ms\":"<<setup.count()<<",\"verify_ms\":"<<proof.count();
+#ifdef SPARKPQ_TRANSFER_V7
+            print_fold_counts(measured);
+#endif
+            std::cout << "}\n";
         } else {
             require(transfer::verify(suite,ctx,ledger,tx),"transfer did not verify");
         }

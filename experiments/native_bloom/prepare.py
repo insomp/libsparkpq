@@ -201,3 +201,5 @@ from prepare_shielded_scale import prepare as prepare_shielded_scale
 prepare_shielded_scale(dest)
 from prepare_member_v6 import prepare as prepare_member_v6
 prepare_member_v6(dest)
+from prepare_shared_v7 import prepare as prepare_shared_v7
+prepare_shared_v7(dest)
