@@ -2,7 +2,15 @@
 #include "threshold_member.hpp"
 #include "threshold_recovery.hpp"
 #include "threshold_wallet.hpp"
+#ifdef SPARKPQ_PACKED_THRESHOLD
+#include "joint_challenge.hpp"
+#include "packed_device_channel.hpp"
+#include "packed_wire.hpp"
+#include "threshold_packed.hpp"
+#include <cstdlib>
+#else
 #include "threshold_wire.hpp"
+#endif
 
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
@@ -25,13 +33,18 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
 namespace {
 using namespace sparkpq::native_bloom;
 namespace th = sparkpq::native_bloom::threshold;
+#ifdef SPARKPQ_PACKED_THRESHOLD
+namespace wire = th::packed_wire;
+#else
 namespace wire = th::wire;
+#endif
 namespace wallet = sparkpq::native_bloom::wallet;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -113,6 +126,21 @@ Bytes pack(const Coeffs& key) {
     Bytes out;
     for(auto c:key){out.push_back(uint8_t(c));out.push_back(uint8_t(c>>8));}return out;
 }
+#ifdef SPARKPQ_PACKED_THRESHOLD
+using th::packed_wire::tag_bytes;
+unsigned benchmark_recursion() {
+    const char* text = std::getenv("SPARKPQ_BENCH_RECURSION");
+    const auto k = text ? integer(text) : 0;
+    check(k <= 7, "benchmark recursion must be in 0..7");
+    return unsigned(k);
+}
+bool synthetic_cover() {
+    const char* mode = std::getenv("SPARKPQ_BENCH_COVER");
+    if (!mode || std::string_view(mode) == "periodic") return false;
+    check(std::string_view(mode) == "distinct" && benchmark_recursion() > 0, "invalid benchmark cover mode");
+    return true;
+}
+#else
 Bytes tag_bytes(const Coeffs& tag) {
     check(tag.size()==128,"tag coefficients");Bytes result(32);
     for(size_t i=0;i<tag.size();++i){
@@ -121,6 +149,7 @@ Bytes tag_bytes(const Coeffs& tag) {
     }
     return result;
 }
+#endif
 Coeffs unpack(const Bytes& data) {
     check(data.size()==4*bloom::D,"device public key length");Coeffs out;
     for(size_t i=0;i<data.size();i+=2)out.push_back(data[i]+256u*data[i+1]);
@@ -167,7 +196,11 @@ Bytes get_field(const Bytes& in,size_t& off) {
 }
 Bytes signer_request(const wire::Context& ctx,const std::vector<th::FundedCoin>& ring,
                      const wire::Spend& tx,unsigned pos,const Seed& mask) {
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    Bytes out{'T','4','D','R',1,uint8_t(pos),uint8_t(ring.size())};
+#else
     Bytes out{'T','3','D','R',1,uint8_t(pos),uint8_t(ring.size())};
+#endif
     add_field(out,wire::encode_context(ctx));
     for(const auto& f:ring)add_field(out,wire::encode_coin(f));
     add_field(out,tag_bytes(tx.input.tag));
@@ -189,8 +222,13 @@ void device(const std::string& mode,const Seed& chain,const fs::path& dir) {
         save(dir/"master.seed",bytes(seed),0600);OPENSSL_cleanse(seed.data(),seed.size());
         OPENSSL_cleanse(key.sk.s.data(),key.sk.s.size());write_fd(STDOUT_FILENO,pack(key.pk));return;
     }
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    const auto request=packed_device::receive(STDIN_FILENO);
+    check(request.size()>=7 && std::equal(request.begin(),request.begin()+5,Bytes{'T','4','D','R',1}.begin()),"device request magic");
+#else
     const auto request=read_fd(STDIN_FILENO);
     check(request.size()>=7 && std::equal(request.begin(),request.begin()+5,Bytes{'T','3','D','R',1}.begin()),"device request magic");
+#endif
     const unsigned pos=request[5],count=request[6];size_t off=7;
     check(pos<2 && count>=1 && count<=th::max_funded_records,"device request dimensions");
     const auto ctx_bytes=get_field(request,off);
@@ -199,17 +237,53 @@ void device(const std::string& mode,const Seed& chain,const fs::path& dir) {
     check(approved==ctx_bytes,"device has not approved this destination, fee and context");
     std::vector<th::FundedCoin> ring;
     for(unsigned i=0;i<count;++i)ring.push_back(wire::decode_coin(get_field(request,off)));
-    wire::Spend tx;const auto packed_tag=get_field(request,off);check(packed_tag.size()==32,"invalid tag");
+    wire::Spend tx;
+    const auto packed_tag=get_field(request,off);
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    tx.input.tag=wire::unpack_tag(packed_tag);
+#else
+    check(packed_tag.size()==32,"invalid tag");
     for(auto byte:packed_tag)for(unsigned i=0;i<4;++i)tx.input.tag.push_back((byte>>(2*i))&3);
+#endif
     tx.input.refreshed=suite.values().commit(wire::refresh(suite,ctx.principal));
     for(auto& key:tx.auth_keys)key=unpack(get_field(request,off));
     const auto& expected=tx.auth_keys[pos];const Seed mask=seed_from(get_field(request,off));
     check(off==request.size(),"trailing device data");
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    const auto digest=wire::intent_seed(suite,ctx,ring,tx,benchmark_recursion(),synthetic_cover());
+#else
     const auto digest=wire::intent_seed(suite,ctx,ring,tx);
+#endif
     auto raw=load(dir/"master.seed");auto seed=seed_from(raw);auto key=suite.master(seed);
     OPENSSL_cleanse(raw.data(),raw.size());OPENSSL_cleanse(seed.data(),seed.size());
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    // A worker releases its public commitment first, then derives its own
+    // challenge from the complete ordered set. The process answers only once.
+    auto exchange=[](const Seed& local) {
+        packed_device::send(STDOUT_FILENO,bytes(local));
+        const auto frame=packed_device::receive(STDIN_FILENO);
+        bloom::joint::Precommits commitments{};
+        check(frame.size()==commitments.size()*local.size(),"invalid commitment round");
+        for(size_t i=0;i<commitments.size();++i)
+            std::copy_n(frame.begin()+i*local.size(),local.size(),commitments[i].begin());
+        return commitments;
+    };
+    Bytes response;
+    try {
+        response=bloom::joint::prove_part(pos+1,digest,exchange,[&] {
+            return th::approve(suite,key.sk,mask,expected,digest,random_seed());
+        });
+        check(!response.empty(),"empty device response");
+    } catch(const bloom::joint::Retry&) {
+        // An empty response is a retry. The coordinating process discards
+        // all parties' precommitments and starts new signer processes.
+    }
+    OPENSSL_cleanse(key.sk.s.data(),key.sk.s.size());
+    packed_device::send(STDOUT_FILENO,response);
+#else
     const auto approval=th::approve(suite,key.sk,mask,expected,digest,random_seed());
     OPENSSL_cleanse(key.sk.s.data(),key.sk.s.size());write_fd(STDOUT_FILENO,approval);
+#endif
 }
 fs::path role_dir(const fs::path& root,unsigned role) {return root/("device-"+std::to_string(role));}
 void init(const Seed& chain,const fs::path& dir,const fs::path& addressfile) {
@@ -272,7 +346,12 @@ void spend(const Proposal& p) {
     const auto owned=wallet::recover_threshold(suite,tracker,address.roster,p.ring.at(p.index));
     check(owned.has_value(),"recipient recovery rejected");
     th::MaskWitness masks{};masks.slots=p.slots;
-    wire::Spend tx{};tx.input.tag=suite.tag(owned->owner.secret);
+    wire::Spend tx{};
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    tx.input.tag=th::packed::tag(suite,owned->owner.coin,owned->owner.secret);
+#else
+    tx.input.tag=suite.tag(owned->owner.secret);
+#endif
     const auto opening=wire::refresh(suite,p.ctx.principal);
     tx.input.refreshed=suite.values().commit(opening);
     for(unsigned j=0;j<2;++j) {
@@ -280,6 +359,52 @@ void spend(const Proposal& p) {
         masks.auth_masks[j]=random_seed();
         tx.auth_keys[j]=suite.diversify(address.roster.at(p.slots[j]),masks.auth_masks[j]);
     }
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    const auto k=benchmark_recursion();
+    const auto synthetic=synthetic_cover();
+    const auto digest=wire::intent_seed(suite,p.ctx,p.ring,tx,k,synthetic);
+    const auto domain=hex(bytes(p.ctx.chain));
+    const auto request0=signer_request(p.ctx,p.ring,tx,0,masks.auth_masks[0]);
+    const auto request1=signer_request(p.ctx,p.ring,tx,1,masks.auth_masks[1]);
+    unsigned attempts=0;
+    for(;;) {
+        check(++attempts<=4096,"joint signing retry limit exceeded");
+        packed_device::Worker first(domain,role_dir(p.private_root,p.slots[0]));
+        packed_device::Worker second(domain,role_dir(p.private_root,p.slots[1]));
+        first.write(request0);
+        second.write(request1);
+        try {
+            // Fetch both device commitments before starting the membership
+            // prover so that a missing operator approval fails promptly.
+            const auto device0=seed_from(first.read()), device1=seed_from(second.read());
+            Seed common{};
+            auto exchange=[&](const Seed& local) {
+                bloom::joint::Precommits commitments{local,device0,device1};
+                Bytes all;
+                for(const auto& seed:commitments) all.insert(all.end(),seed.begin(),seed.end());
+                first.write(all);
+                second.write(all);
+                common=bloom::joint::challenge(digest,commitments);
+                return commitments;
+            };
+            std::array<Bytes,3> bodies;
+            bodies[0]=bloom::joint::prove_part(0,digest,exchange,[&] {
+                return th::packed::sign_member(suite,p.ring,{p.index,owned->owner,opening},
+                        tx.input,tx.auth_keys,masks,bytes(digest),random_seed(),k,synthetic);
+            });
+            bodies[1]=first.read();
+            bodies[2]=second.read();
+            first.finish();
+            second.finish();
+            if(bodies[1].empty() || bodies[2].empty()) throw bloom::joint::Retry();
+            tx.input.proof=wire::encode_proof(common,bodies);
+            break;
+        } catch(const bloom::joint::Retry&) {
+            // Worker destructors cancel and reap both peers before the next
+            // attempt, even if one peer is still waiting for a round message.
+        }
+    }
+#else
     const auto digest=wire::intent_seed(suite,p.ctx,p.ring,tx);
     const auto auth_start=Clock::now();
     for(unsigned j=0;j<2;++j) {
@@ -290,16 +415,68 @@ void spend(const Proposal& p) {
     tx.input.proof=th::sign_member(suite,p.ring,{p.index,owned->owner,opening},tx.input,tx.auth_keys,
                                    masks,bytes(digest),random_seed());
     const double member_ms=elapsed(open_start);
+#endif
     const auto encoded=wire::encode_spend(tx);const double prove_ms=elapsed(begin);
     const auto vstart=Clock::now();const auto decoded=wire::decode_spend(encoded);
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    check(wire::verify_benchmark(suite,p.ctx,p.ring,decoded,k,synthetic),"complete public verifier rejected joint spend");
+#else
     check(wire::verify(suite,p.ctx,p.ring,decoded),"complete public verifier rejected spend");
+#endif
     const double verify_ms=elapsed(vstart);save(p.output,encoded);
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    const size_t positions=size_t(bloom::D)<<(3*k);
+    const auto proof=wire::decode_proof(decoded.input.proof);
+    std::cout<<"ring_notes,column_positions,cover,member_body_bytes,device0_body_bytes,device1_body_bytes,proof_bytes,wire_bytes,attempts,prove_ms,verify_ms,tag\n";
+    std::cout<<p.ring.size()<<","<<positions<<","<<(synthetic?"distinct":"periodic")<<","
+             <<proof.bodies[0].size()<<","<<proof.bodies[1].size()<<","<<proof.bodies[2].size()<<","<<tx.input.proof.size()<<","<<encoded.size()
+             <<","<<attempts<<","<<prove_ms<<","<<verify_ms<<","<<hex(tag_bytes(tx.input.tag))<<"\n";
+#else
     std::cout<<"ring_notes,proof_member_bytes,approval0_bytes,approval1_bytes,wire_bytes,device_ms,member_ms,prove_ms,verify_ms,tag\n";
     std::cout<<p.ring.size()<<","<<tx.input.proof.size()<<","<<tx.approvals[0].size()<<","<<tx.approvals[1].size()
              <<","<<encoded.size()<<","<<auth_ms<<","<<member_ms<<","<<prove_ms<<","<<verify_ms<<","<<hex(tag_bytes(tx.input.tag))<<"\n";
+#endif
 }
 void controls(const wire::Context& ctx,const std::vector<th::FundedCoin>& ring,const fs::path& frame) {
     const OfflineSuite suite(wire::setup_seed(ctx.chain));const auto good=wire::decode_spend(load(frame));
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    const auto k=benchmark_recursion();
+    const auto synthetic=synthetic_cover();
+    auto verify=[&](const wire::Context& context,const wire::Spend& tx) {
+        return wire::verify_benchmark(suite,context,ring,tx,k,synthetic);
+    };
+    check(verify(ctx,good),"positive joint control rejected");
+    const auto proof=wire::decode_proof(good.input.proof);
+    auto altered=proof;
+    altered.shared[0]^=1;
+    auto bad=good;
+    bad.input.proof=wire::encode_proof(altered.shared,altered.bodies);
+    check(!verify(ctx,bad),"modified joint challenge accepted");
+    for(size_t i=0;i<proof.bodies.size();++i) {
+        altered=proof;
+        altered.bodies[i].back()^=1;
+        bad.input.proof=wire::encode_proof(altered.shared,altered.bodies);
+        check(!verify(ctx,bad),"modified response accepted");
+    }
+    altered=proof;
+    altered.bodies[2]=altered.bodies[1];
+    bad.input.proof=wire::encode_proof(altered.shared,altered.bodies);
+    check(!verify(ctx,bad),"duplicated device response accepted");
+    bad=good;
+    bad.auth_keys[1]=bad.auth_keys[0];
+    check(!verify(ctx,bad),"duplicate authorization key accepted");
+    bad=good;
+    bad.input.tag[0]^=1;
+    check(!verify(ctx,bad),"different nullifier accepted");
+    auto changed=ctx;
+    changed.previous_root[0]^=1;
+    check(!verify(changed,good),"different root accepted");
+    changed=ctx;
+    changed.destination.back()^=1;
+    check(!verify(changed,good),"different exit accepted");
+    if(k) check(!wire::verify(suite,ctx,ring,good),"ledger verifier accepted benchmark cover");
+    std::cout<<"PASS shared challenge, three response bodies, duplicate signer, tag and context controls\n";
+#else
     check(wire::verify(suite,ctx,ring,good),"control positive");
     auto bad=good;bad.approvals[1].clear();check(!wire::verify(suite,ctx,ring,bad),"single device accepted");
     bad=good;bad.approvals[1]=bad.approvals[0];check(!wire::verify(suite,ctx,ring,bad),"duplicate approval accepted");
@@ -307,6 +484,7 @@ void controls(const wire::Context& ctx,const std::vector<th::FundedCoin>& ring,c
     auto changed=ctx;changed.previous_root[0]^=1;check(!wire::verify(suite,changed,ring,good),"different root accepted");
     changed=ctx;changed.destination.back()^=1;check(!wire::verify(suite,changed,ring,good),"different exit accepted");
     std::cout<<"PASS complete public spend and five negative approval/transaction controls\n";
+#endif
 }
 std::vector<th::FundedCoin> read_ring(int argc,char** argv,int start) {
     std::vector<th::FundedCoin> ring;
@@ -316,7 +494,12 @@ std::vector<th::FundedCoin> read_ring(int argc,char** argv,int start) {
 void run(int argc,char** argv) {
     check(argc>=2,"usage: sparkpq_threshold_bench init|pay|spend|spendctx|controls|inspect ...");
     const std::string mode=argv[1];
-    if((mode=="device-init"||mode=="device-reviewed"||mode=="device-release-tracker") && argc==4)device(mode,seed_from(unhex(argv[2])),argv[3]);
+#ifdef SPARKPQ_PACKED_THRESHOLD
+    const bool signing_device=(mode=="device-joint");
+#else
+    const bool signing_device=(mode=="device-reviewed");
+#endif
+    if((mode=="device-init"||signing_device||mode=="device-release-tracker") && argc==4)device(mode,seed_from(unhex(argv[2])),argv[3]);
     else if(mode=="init" && argc==5)init(seed_from(unhex(argv[2])),argv[3],argv[4]);
     else if(mode=="approve-recovery" && argc==4) {
         const fs::path device_dir=argv[2];const auto addr=load(argv[3]);

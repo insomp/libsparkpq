@@ -1,5 +1,6 @@
 #include "threshold_wire.hpp"
 #include "threshold_approval.hpp"
+#include "threshold_framing.hpp"
 
 #include <bloom/shake.h>
 #include <algorithm>
@@ -9,112 +10,10 @@
 #include <string_view>
 
 namespace sparkpq::native_bloom::threshold::wire {
+using namespace framing;
 namespace {
-
-constexpr size_t key_coeffs = 2 * bloom::D;
 constexpr size_t tag_bytes = key_coeffs / 4;
 constexpr size_t max_inputs = 16, max_script = 1024;
-
-void require(bool ok, const char* reason) {
-    if (!ok) throw std::invalid_argument(reason);
-}
-
-template<class T>
-bool nonzero(const T& a) {
-    return std::any_of(a.begin(), a.end(), [](auto x) { return x != 0; });
-}
-
-struct Writer {
-    Bytes data;
-
-    void raw(std::span<const uint8_t> in) { data.insert(data.end(), in.begin(), in.end()); }
-
-    void header(std::string_view magic) { data.insert(data.end(), magic.begin(), magic.end()); }
-
-    void number(uint64_t value, unsigned width) {
-        for (unsigned i = 0; i < width; ++i) data.push_back(uint8_t(value >> (8 * i)));
-    }
-
-    void field(std::span<const uint8_t> value, size_t max) {
-        require(!value.empty() && value.size() <= max, "threshold field size");
-        number(value.size(), 4);
-        raw(value);
-    }
-
-    template<class T>
-    void words(const T& coefficients) {
-        for (auto x : coefficients) {
-            require(x < bloom::P, "noncanonical coefficient");
-            number(x, 2);
-        }
-    }
-
-    void key(const Coeffs& key) {
-        require(key.size() == key_coeffs && nonzero(key), "invalid threshold public key");
-        words(key);
-    }
-};
-
-struct Reader {
-    std::span<const uint8_t> data;
-
-    std::span<const uint8_t> take(size_t n) {
-        require(n <= data.size(), "truncated threshold frame");
-        auto a = data.first(n);
-        data = data.subspan(n);
-        return a;
-    }
-
-    void header(std::string_view expected) {
-        auto a = take(expected.size());
-        require(std::equal(a.begin(), a.end(), expected.begin()), "threshold frame version");
-    }
-
-    uint64_t number(unsigned width) {
-        auto a = take(width);
-        uint64_t value = 0;
-        for (unsigned i = 0; i < width; ++i) value |= uint64_t(a[i]) << (8 * i);
-        return value;
-    }
-
-    Bytes field(size_t max) {
-        uint64_t n = number(4);
-        require(n != 0 && n <= max, "threshold field size");
-        auto a = take(static_cast<size_t>(n));
-        return {a.begin(), a.end()};
-    }
-
-    Seed seed() {
-        Seed out{};
-        auto a = take(out.size());
-        std::copy(a.begin(), a.end(), out.begin());
-        return out;
-    }
-
-    template<class T>
-    void words(T& coefficients) {
-        for (auto& x : coefficients) {
-            auto value = number(2);
-            require(value < bloom::P, "noncanonical coefficient");
-            x = static_cast<uint16_t>(value);
-        }
-    }
-
-    Coeffs key() {
-        Coeffs out(key_coeffs);
-        words(out);
-        require(nonzero(out), "zero threshold public key");
-        return out;
-    }
-
-    void end() const { require(data.empty(), "trailing threshold frame bytes"); }
-};
-
-Seed digest(const Bytes& bytes) {
-    Seed out{};
-    bloom::Shake256(bytes).squeeze(out);
-    return out;
-}
 
 void context_shape(const Context& c) {
     require(nonzero(c.chain) && nonzero(c.previous_root), "threshold chain/root");
@@ -175,63 +74,10 @@ Opening refresh(const OfflineSuite& suite, Amount principal) {
     return suite.values().blind(principal, digest(w.data));
 }
 
-Bytes encode_context(const Context& c) {
-    context_shape(c);
-    Writer w;
-    w.header("T3CT");
-    w.raw(c.chain);
-    w.raw(c.previous_root);
-    w.number(c.prevouts.size(), 1);
-    for (const auto& id : c.prevouts) w.raw(id);
-    w.number(c.principal, 8);
-    w.number(c.fee, 8);
-    w.field(c.destination, max_script);
-    return std::move(w.data);
-}
-
-Context decode_context(const Bytes& bytes) {
-    Reader r{bytes};
-    r.header("T3CT");
-    Context c;
-    c.chain = r.seed();
-    c.previous_root = r.seed();
-    const auto n = r.number(1);
-    require(n && n <= max_inputs, "threshold prevouts");
-    for (size_t i = 0; i < n; ++i) c.prevouts.push_back(r.seed());
-    c.principal = r.number(8);
-    c.fee = r.number(8);
-    c.destination = r.field(max_script);
-    r.end();
-    context_shape(c);
-    return c;
-}
-
-Bytes encode_coin(const FundedCoin& f) {
-    coin_shape(f);
-    Writer w;
-    w.data.reserve(encoded_coin_bytes);
-    w.header("T3CN");
-    w.key(f.coin.key);
-    w.words(f.coin.commitment);
-    for (const auto& role : f.roles) w.key(role);
-    w.raw(f.coin.note);
-    return std::move(w.data);
-}
-
-FundedCoin decode_coin(const Bytes& bytes) {
-    require(bytes.size() == encoded_coin_bytes, "threshold funded coin length");
-    Reader r{bytes};
-    r.header("T3CN");
-    FundedCoin f;
-    f.coin.key = r.key();
-    r.words(f.coin.commitment);
-    for (auto& role : f.roles) role = r.key();
-    auto note = r.take(envelope_bytes);
-    f.coin.note.assign(note.begin(), note.end());
-    r.end();
-    coin_shape(f);
-    return f;
-}
+Bytes encode_context(const Context& c) { return framing::context_frame(c, "T3CT"); }
+Context decode_context(const Bytes& bytes) { return framing::read_context(bytes, "T3CT"); }
+Bytes encode_coin(const FundedCoin& f) { return framing::coin_frame(f, "T3CN"); }
+FundedCoin decode_coin(const Bytes& bytes) { return framing::read_coin(bytes, "T3CN"); }
 
 Bytes encode_spend(const Spend& s) {
     proofs_shape(s);
@@ -300,3 +146,65 @@ bool verify(const OfflineSuite& suite, const Context& c,
 }
 
 } // namespace sparkpq::native_bloom::threshold::wire
+
+namespace sparkpq::native_bloom::threshold::framing {
+using namespace wire;
+Bytes context_frame(const wire::Context& c, std::string_view magic) {
+    context_shape(c);
+    Writer w;
+    w.header(magic);
+    w.raw(c.chain);
+    w.raw(c.previous_root);
+    w.number(c.prevouts.size(), 1);
+    for (const auto& id : c.prevouts) w.raw(id);
+    w.number(c.principal, 8);
+    w.number(c.fee, 8);
+    w.field(c.destination, max_script);
+    return std::move(w.data);
+}
+
+wire::Context read_context(const Bytes& bytes, std::string_view magic) {
+    Reader r{bytes};
+    r.header(magic);
+    Context c;
+    c.chain = r.seed();
+    c.previous_root = r.seed();
+    const auto n = r.number(1);
+    require(n && n <= max_inputs, "threshold prevouts");
+    for (size_t i = 0; i < n; ++i) c.prevouts.push_back(r.seed());
+    c.principal = r.number(8);
+    c.fee = r.number(8);
+    c.destination = r.field(max_script);
+    r.end();
+    context_shape(c);
+    return c;
+}
+
+Bytes coin_frame(const FundedCoin& f, std::string_view magic) {
+    coin_shape(f);
+    Writer w;
+    w.data.reserve(encoded_coin_bytes);
+    w.header(magic);
+    w.key(f.coin.key);
+    w.words(f.coin.commitment);
+    for (const auto& role : f.roles) w.key(role);
+    w.raw(f.coin.note);
+    return std::move(w.data);
+}
+
+FundedCoin read_coin(const Bytes& bytes, std::string_view magic) {
+    require(bytes.size() == encoded_coin_bytes, "threshold funded coin length");
+    Reader r{bytes};
+    r.header(magic);
+    FundedCoin f;
+    f.coin.key = r.key();
+    r.words(f.coin.commitment);
+    for (auto& role : f.roles) role = r.key();
+    auto note = r.take(envelope_bytes);
+    f.coin.note.assign(note.begin(), note.end());
+    r.end();
+    coin_shape(f);
+    return f;
+}
+
+}

@@ -16,6 +16,8 @@ public:
     const Suite& values()const{return values_;}
     const bloom::PolyVec& master_matrix()const{return values_.base_.A;}
     const bloom::PolyVec& mask_matrix()const{return A_mask_;}
+    const bloom::Poly& value_generator()const{return values_.G_;}
+    const bloom::PolyVec& blind_generators()const{return values_.H_;}
     bloom::PolyVec mask_polynomials(const Seed& mask_seed)const;
     bloom::KeyPair master(const Seed&)const;
     Coeffs diversify(const Coeffs& master_public,const Seed& mask_seed)const;

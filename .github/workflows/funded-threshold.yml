@@ -1,7 +1,7 @@
 name: Private funded threshold experiment
 on:
   push:
-    branches: [research/joint-assets-threshold]
+    branches: [research/joint-assets-threshold, research/packed-joint-threshold]
     paths:
       - 'experiments/native_bloom/**'
       - '.github/workflows/funded-threshold.yml'
@@ -26,10 +26,16 @@ jobs:
       - name: Build library, signers and regression tests
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BUILD_PQ_WALLET=ON -DSPARKPQ_BLOOM_SOURCE_DIR="$PWD/bloom-lrs"
-          cmake --build build --target sparkpq_threshold_bench sparkpq_threshold_wallet_tests sparkpq_threshold_member_tests sparkpq_threshold_wire_tests --parallel 2
+          cmake --build build --target sparkpq_threshold_bench sparkpq_threshold_wallet_tests sparkpq_threshold_member_tests sparkpq_threshold_wire_tests sparkpq_packed_threshold_bench sparkpq_joint_challenge_tests sparkpq_periodic_bench_tests sparkpq_distinct_bench_tests sparkpq_packed_wire_tests sparkpq_threshold_packed_tests --parallel 2
           build/experiments/native_bloom/sparkpq_threshold_wallet_tests
           build/experiments/native_bloom/sparkpq_threshold_member_tests
           build/experiments/native_bloom/sparkpq_threshold_wire_tests
+          ctest --test-dir build --output-on-failure -R 'joint_challenge|periodic_bench|distinct_bench|packed_wire|threshold_packed'
+      - name: Run packed funded and periodic size benchmarks
+        run: |
+          for k in 0 6; do
+            python3 experiments/native_bloom/threshold_bench.py --packed --recursion "$k" --bin build/experiments/native_bloom/sparkpq_packed_threshold_bench --results "build/packed-$k"
+          done
       - name: Run offline two-payment scenario
         run: |
           python3 experiments/native_bloom/threshold_bench.py --bin build/experiments/native_bloom/sparkpq_threshold_bench --results build/threshold-results
@@ -42,3 +48,7 @@ jobs:
             build/threshold-results/payments.csv
             build/threshold-results/spends.csv
             build/threshold-results/controls.txt
+            build/packed-0/*.csv
+            build/packed-0/controls.txt
+            build/packed-6/*.csv
+            build/packed-6/controls.txt

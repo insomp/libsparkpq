@@ -27,8 +27,9 @@ def h(label, *items):
     return hsh.digest()
 
 
-def context(chain, root, prevout, script):
-    return (b"T3CT" + chain + root + b"\x01" + prevout +
+def context(chain, root, prevout, script, packed=False):
+    magic = b"T4CT" if packed else b"T3CT"
+    return (magic + chain + root + b"\x01" + prevout +
             struct.pack("<QQI", PRINCIPAL, FEE, len(script)) + script)
 
 
@@ -43,7 +44,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--results", type=Path, required=True)
+    parser.add_argument("--packed", action="store_true", help="run the packed joint proof suite")
+    parser.add_argument("--recursion", type=int, choices=range(8), default=0,
+                        help="packed cost benchmark only, log base eight of repeated 64-column blocks")
+    parser.add_argument("--cover", choices=("periodic", "distinct"), default="periodic",
+                        help="use distinct synthetic decoy headers for the large-ring benchmark")
     args = parser.parse_args()
+    if args.cover == "distinct" and not args.recursion:
+        parser.error("--cover distinct requires nonzero --recursion")
+    if args.recursion and not args.packed:
+        parser.error("--recursion requires --packed")
+    env = os.environ.copy()
+    env["SPARKPQ_BENCH_RECURSION"] = str(args.recursion)
+    env["SPARKPQ_BENCH_COVER"] = args.cover
     tool = args.bin.resolve()
     results = args.results.resolve()
     results.mkdir()
@@ -53,7 +66,7 @@ def main():
         path = Path(temp)
         def run(*cmd, expect=True, diagnostic=None):
             p = subprocess.run([str(tool), *map(str, cmd)], cwd=path, capture_output=True,
-                               text=True, timeout=900)
+                               text=True, timeout=1800, env=env)
             if (p.returncode == 0) != expect:
                 raise RuntimeError(f"{cmd[0]} unexpected return {p.returncode}: {p.stderr.strip()}")
             if diagnostic is not None and diagnostic not in p.stderr:
@@ -68,6 +81,9 @@ def main():
 
         chain = os.urandom(32)
         run("init", chain.hex(), "keys", "address")
+        # Payers receive only the exported address. Keep all signer and tracker
+        # state unavailable at the expected receiver path during both payments.
+        (path / "keys").rename(path / "offline")
         coins = []
         mint_ids = []
         for i in range(2):
@@ -76,6 +92,7 @@ def main():
             payment = row("pay", chain.hex(), "address", coin)
             pay_rows.append({"receipt": i + 1, **payment})
             mint_ids.append(os.urandom(32))
+        (path / "offline").rename(path / "keys")
         if coins[0].read_bytes() == coins[1].read_bytes() or mint_ids[0] == mint_ids[1]:
             raise RuntimeError("independent offline payments must differ")
         pool_root = h("threshold-bench/deposits", *mint_ids, *(c.read_bytes() for c in coins))
@@ -100,11 +117,16 @@ def main():
                 run("recover-tracker", chain.hex(), "keys", *slots)
             script = b"\x76\xa9\x14" + os.urandom(20) + b"\x88\xac"
             ctx = path / f"context-{label}.bin"
-            ctx.write_bytes(context(chain, pool_root, prevout, script))
+            ctx.write_bytes(context(chain, pool_root, prevout, script, args.packed))
             tx = path / f"spend-{label}.bin"
             if label == "AB":
                 # Every public spend entry point must reach the same signer-side
                 # approval check before generating a publishable package.
+                if args.packed:
+                    run("spendctx-reviewed", ctx, "keys", slots[0], slots[0], receipt, tx, *coins,
+                        expect=False, diagnostic="two distinct devices required")
+                    if tx.exists():
+                        raise RuntimeError("one device using two slots emitted a joint proof")
                 for cmd in [
                     ("spend", chain.hex(), "keys", *slots, receipt, pool_root.hex(),
                      FEE, script.hex(), tx, prevout.hex(), *coins),
@@ -119,11 +141,29 @@ def main():
                 if label == "AB" and slot == 0:
                     run("approve-context", device, ctx, script.hex(), FEE + 1, expect=False)
                 run("approve-context", device, ctx, script.hex(), FEE)
+                if args.packed and label == "AB" and slot == 0:
+                    run("spendctx-reviewed", ctx, "keys", *slots, receipt, tx, *coins,
+                        expect=False, diagnostic="device has no approved spend context")
+                    if tx.exists():
+                        raise RuntimeError("one device emitted a joint proof")
             result = row("spendctx-reviewed", ctx, "keys", *slots, receipt, tx, *coins)
             for slot in slots:
                 (path / "keys" / f"device-{slot}" / "approved-context.bin").unlink()
             tag = run("inspect", tx).strip()
-            if tag != result["tag"] or len(bytes.fromhex(tag)) != 32:
+            if args.packed:
+                if (result["cover"] != args.cover
+                        or int(result["column_positions"]) != 64 * 8**args.recursion
+                        or int(result["ring_notes"]) != 2):
+                    raise RuntimeError("benchmark cover dimensions differ from the requested fixture")
+                body_bytes = sum(int(result[x]) for x in ("member_body_bytes", "device0_body_bytes",
+                                                          "device1_body_bytes"))
+                if body_bytes + 48 != int(result["proof_bytes"]):
+                    raise RuntimeError("joint proof breakdown disagrees with framing")
+                if tx.stat().st_size != int(result["wire_bytes"]):
+                    raise RuntimeError("reported spend size differs from serialized bytes")
+                if int(result["attempts"]) < 1 or not 0 < int(result["proof_bytes"]) < tx.stat().st_size:
+                    raise RuntimeError("invalid joint proof size or attempt count")
+            if tag != result["tag"] or len(bytes.fromhex(tag)) != (64 if args.packed else 32):
                 raise RuntimeError("serialized spend tag mismatch")
             if balance < PRINCIPAL:
                 raise RuntimeError("fixture would reject for insufficient public funding")
@@ -151,7 +191,10 @@ def main():
         "AB accepted for receipt 1. AC generated a valid proof at the current root for receipt 1; spent-tag model rejected it with enough balance remaining. BC accepted for receipt 2.\n"
         "B and C restored the descriptor-matched tracking root after coordinator loss, then separately signed for receipt 2.\n"
         "All three spend commands rejected missing operator-approved context before emitting a package.\n"
-        "Wrong operator-approved fee, missing approval, repeated approval, identical verification key, changed root and changed exit rejected.\n"
+        + ("Wrong operator-approved fee, missing second signer, changed challenge, mutated or duplicated responses, "
+           "identical verification key, changed tag, root and exit rejected.\n" if args.packed else
+           "Wrong operator-approved fee, missing approval, repeated approval, identical verification key, changed root and changed exit rejected.\n")
+        +
         "The host-funded Firo consensus regression is separate from this local state-model benchmark.\n")
 
 

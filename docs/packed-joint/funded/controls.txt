@@ -1,0 +1,6 @@
+Two public-only senders paid the same offline address. Independent signer processes recomputed each spend digest.
+AB accepted for receipt 1. AC generated a valid proof at the current root for receipt 1; spent-tag model rejected it with enough balance remaining. BC accepted for receipt 2.
+B and C restored the descriptor-matched tracking root after coordinator loss, then separately signed for receipt 2.
+All three spend commands rejected missing operator-approved context before emitting a package.
+Wrong operator-approved fee, missing second signer, changed challenge, mutated or duplicated responses, identical verification key, changed tag, root and exit rejected.
+The host-funded Firo consensus regression is separate from this local state-model benchmark.

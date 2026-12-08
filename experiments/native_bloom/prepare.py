@@ -188,3 +188,12 @@ start = s.index("Shake128::Shake128")
 end = s.rindex("} // namespace bloom")
 s = s[:end] + s[start:end].replace("Shake128","Shake256") + s[end:]
 p.write_text(s)
+
+from prepare_packed_tag import apply as apply_packed_tag
+apply_packed_tag(dest)
+
+from prepare_periodic_bench import prepare as prepare_periodic
+prepare_periodic(dest)
+from prepare_distinct_bench import prepare as prepare_distinct
+prepare_distinct(dest)
+subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("prepare_joint.py")), str(dest)], check=True)
