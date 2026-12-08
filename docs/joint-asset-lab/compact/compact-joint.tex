@@ -1,0 +1,69 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb,booktabs,balance}
+\begin{document}
+\title{Reducing the Witness for Two-Asset Conservation and Two-of-Three Authorization in Spark PQ}
+\author{\IEEEauthorblockN{Poramin Insom}\IEEEauthorblockA{Firo\\Research discussion draft, 8 December 2026}}
+\maketitle
+\begin{abstract}
+We recode a binary-witness BLOOM relation for four blinded commitments, two asset classes, and knowledge of two distinct key preimages. An integer Hamming-weight bound replaces per-bit gates. A selector routes two secret witnesses to a public roster of three keys. These changes reduce the witness from 166 to 142 degree-64 polynomials. Nine proofs per profile give a median hinted proof of 32,376 bytes and median verification of 81.96 ms on an AMD EPYC 9V74. Two masked responses account for 23,282 bytes. This component exceeds the complete payment budget of 20 KiB before funded membership and spend tags are added.
+\end{abstract}
+
+\section{Question and scope}
+Lelantus Spark supports reusable payment addresses and delegated viewing~\cite{spark}. Spats extends the model to confidential assets~\cite{spats}. We ask whether the joint opening for two fixed assets and a two-of-three policy can use fewer response coefficients in a BLOOM-based prototype~\cite{bloom}. The preceding implementation~\cite{impl} has two inputs, two outputs, a public three-key roster and a public fee in asset zero. Its lab ring has 64 copies of one column containing four public commitments. The public statement includes a context, fee and three keys and occupies 1,324 bytes. A single prover holds the selected secret keys.
+
+\section{Equivalent witness encodings}
+Fix $R_p=\mathbb{Z}_p[X]/(X^{64}+1)$ for $p=65{,}437$. Each note has 24 independent binary blinding polynomials $r_j$, two binary amount polynomials $d_0,d_1$, and a constant binary asset identifier $a$. Its public commitment is
+\[
+ C=G_0d_0+G_1d_1+G_a a+\sum_{j=1}^{24}H_j r_j\pmod p.
+\]
+Each amount vector encodes an unsigned 64-bit amount. The inactive asset's amount must vanish. Two separate radix-256 conservation relations have zero endpoint carries, enforcing integer balance even when the sum of two inputs exceeds 64 bits~\cite{impl}.
+
+\subsection{Asset gates}
+Originally two length-64 binary slack vectors per note enforced inactivity. Write $w_b=\sum_k d_{b,k}$. The compact relation uses two seven-bit nonnegative integers $u_0,u_1$ and checks
+\[
+ w_0+u_0=64(1-a),\qquad w_1+u_1=64a.
+\]
+Each $w_b$ lies in $[0,64]$. The largest possible left side is 191, below $p$. On the inactive side every coefficient must therefore be zero. Every active vector admits $64-w_b$ as its slack, including both endpoints. Thus the admissible openings projected onto the amounts, labels and blinders coincide. Eight weight rows replace 512 bitwise rows over four notes. The label-padding and balance rows stay in place.
+
+\subsection{Policy keys}
+The set-I matrix $A$ maps sixteen binary polynomials to a two-polynomial public key. The verifier requires distinct, nonzero roster keys $P_0,P_1,P_2$. One-hot bits $e_o$ select the omitted index $o$. For slots $s=0,1$ define $j(s,o)=s+\mathbf{1}_{s\ge o}$ and enforce
+\[
+ \sum_o e_o=1,\qquad A x_s=\sum_{o=0}^2 e_o P_{j(s,o)} .
+\]
+Every old witness supplies two selected key preimages. Sorting them by roster index yields the compact witness. Conversely, expanding the slots into the roster and filling the omitted slot with zero supplies an old witness. This establishes equivalence of the underlying witness conditions. The custom proof still requires concrete extraction, zero-knowledge and signer-subset privacy analysis.
+
+\subsection{Dimensions}
+Four note blocks of 27 polynomials, one packed slack block, one carry and selector block, and 32 key polynomials give 142, compared with 166 originally. The first masked response has $143\times64$ coefficients, including the sign polynomial. The second response dimension stays fixed within each backend. A separate parameter domain and statement marker identify version two. The verifier retains the original domain, row ordering and dimensions for version one.
+
+\section{Measurements}
+We used Linux x86-64, GCC 14.2 and Boost.Multiprecision 1.89.0. On a single AMD EPYC 9V74 host we ran nine independently randomized trials per cell, three per legal signer pair. The fixtures include zero change and an input sum beyond 64 bits. Proving time includes key generation and public-parameter setup. Verification reconstructs the public parameters and the repeated ring. Both paths include their codec costs. Host load and rejection sampling affect elapsed times.
+\begin{table}[t]
+\centering\small
+\caption{Same-host medians. Combined response lengths rounded to bytes.}
+\begin{tabular}{lrrrr}
+\toprule
+Profile & Proof (B) & $z_1,z_2$ (B) & Prove (ms) & Verify (ms)\\
+\midrule
+Native v1 & 39,151 & 29,519 & 212.20 & 91.34\\
+Native v2 & 35,636 & 26,008 & 121.98 & 77.75\\
+Hinted v1 & 35,606 & 26,512 & 172.07 & 101.13\\
+Hinted v2 & 32,376 & 23,282 & 100.18 & 81.96\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The hinted proof shrank by 3,230 B (9.1\%). The compact range was 32,355--32,404 B. The median first response fell from 21,571 B to 18,337 B. The second was approximately 4,945 B in both versions. Combined medians use per-proof sums. All 36 valid proofs passed. Controls reused a key, selected the wrong subset, invalidated the selector count, substituted value across assets, or inserted the same inactive-asset bit on both sides. The last case preserves both balances and isolates the gate. Tests also covered altered public context, fee, commitment, version and proof truncation. Separate replay checked version-one interoperability with the original program.
+
+\balance
+\section{Implications for a payment}
+The best median exceeds 20,480 bytes by 11,896 bytes. The responses alone exceed the budget by 2,802 bytes. The largest remaining witness component is the 96 independent note-blinding polynomials. Any smaller opening must still bind each input to its funded commitment, authorized policy and unique tag, and enforce range and balance per asset. Reusing blinders across independently issued coins would change their distribution and require new privacy analysis.
+
+An earlier single-input packed Module-LWR payment experiment~\cite{packed} exercised $2^{24}$ positions with 64 funded entries and two receipts to an offline address. Its timings and anonymity set are separate. A full evaluation requires funded hidden-index consistency, recipient-only spending, a distributed prover and concrete post-quantum security estimates for the joint parameters.
+\begin{thebibliography}{5}
+\bibitem{spark} A. Jivanyan and A. Feickert, \emph{Lelantus Spark: Secure and Flexible Private Transactions}, IACR ePrint 2021/1173.
+\bibitem{spats} A. Feickert and A. Jivanyan, \emph{Spats: confidential assets and non-fungible tokens}, IACR ePrint 2022/288.
+\bibitem{bloom} V. Lyubashevsky and N. K. Nguyen, \emph{BLOOM: Bimodal Lattice One-Out-of-Many Proofs and Applications}, IACR ePrint 2022/1307.
+\bibitem{impl} P. Insom, \emph{Joint asset and authorization proof laboratory}, insomp/libsparkpq, revision 3261c041, 2026.
+\bibitem{packed} P. Insom, \emph{Packed offline payment size benchmark}, insomp/libsparkpq, revision 11be2650, 2026.
+\end{thebibliography}
+\end{document}

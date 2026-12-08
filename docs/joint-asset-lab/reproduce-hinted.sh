@@ -14,4 +14,4 @@ cmake -S "$packed" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_N
 cmake --build "$work/build" --target sparkpq_bloom_experiment --parallel "${BUILD_JOBS:-2}"
 native="$work/build/experiments/native_bloom"
 "${CXX:-c++}" -std=c++20 -O3 -pthread -DSPARKPQ_JOINT_HINTED -I"$native/generated/include" "$src/joint_asset_lab.cpp" "$src/joint_asset_lab_tool.cpp" "$native/libsparkpq_bloom_experiment.a" -o "$work/tool"
-"$work/tool" "$out/fixtures" | tee "$out/benchmark.csv"
+"$work/tool" "$out/fixtures" "${4:-v2}" "${5:-1}" | tee "$out/benchmark.csv"

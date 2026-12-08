@@ -1,5 +1,7 @@
 # Joint asset and authorization proof laboratory
 
+[Compact witness follow-up, IEEE paper, raw runs and masked-response accounting](compact/README.md). The default generator now uses v2. Pass `v1` explicitly to reproduce the original profile described below.
+
 Research component, 8 December 2026. The experiment uses the native binary-witness BLOOM relation to prove a joint two-input/two-output opening over two fixed asset classes and knowledge of two out of three independent signing-key preimages. The three public keys are part of the statement; the choice of two witnesses is internal to the proof. A single fixture generator holds the selected secrets. This does not implement a threshold signing protocol between mutually distrusting devices, address-derived ownership, a private payment, tags, a funded ledger, arbitrary assets, NFTs, or an anonymity set of distinct coins.
 
 The verifier checks the four independently blinded commitments via a repeated public column (64 equal columns, 32 KiB auxiliary data) and uses linear constraints plus the upstream binary checks. Each note carries two 64-bit amount vectors, one bit for its asset label, two slack vectors, and 24 independent binary blinders. The amount for the unselected asset is constrained to zero. The selected amount may be zero. Both assets have independent exact radix-256 balance equations; the public fee applies only to class zero (FIRO in the example). The 16 equations have carries in [-4,3] and fixed zero endpoint carries. Their absolute integer residuals are below 65,437 so the field comparison cannot hide overflow. The public fee is a uint64. The reference deliberately exercises values beyond Firo's monetary limit for arithmetic boundary coverage.
@@ -13,12 +15,12 @@ Use the build flags in [the workflow](../../.github/workflows/joint-asset-lab.ym
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BLOOM_SOURCE_DIR="$PWD/bloom-lrs"
 cmake --build build --target sparkpq_joint_asset_lab_tool --parallel 2
-build/experiments/native_bloom/sparkpq_joint_asset_lab_tool joint-public
+build/experiments/native_bloom/sparkpq_joint_asset_lab_tool joint-public v1
 ```
 
 The resulting directory contains only public statements/proofs. The program tests all three possible signer pairs, two-asset transfer, zero change, and an exact sum exceeding 64 bits. Tests also reject changed context/fee, truncation, insufficient signers and an incorrect per-asset balance preserving total amount. The last two are internal verifier regression tests. No secret material is serialized.
 
-The newer packed engine at 8c5885de51ee6616772f61934f8b07ee5652a56e can build the same relation with the hinted codec using `bash docs/joint-asset-lab/reproduce-hinted.sh /path/to/packed-checkout /path/to/bloom-lrs fresh-hinted-results`. It is a separate wire format and backend. The Firo regtest RPC accepts the earlier native format.
+The newer packed engine at 8c5885de51ee6616772f61934f8b07ee5652a56e can build the same relation with the hinted codec using `bash docs/joint-asset-lab/reproduce-hinted.sh /path/to/packed-checkout /path/to/bloom-lrs fresh-hinted-results v1`. It is a separate wire format and backend. The Firo regtest RPC accepts the earlier native format.
 
 ## Measured results
 
