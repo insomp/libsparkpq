@@ -15,7 +15,7 @@ jobs:
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/packed-joint-threshold') &&
       ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch') &&
       vars.RESEARCH_RUNNER_ENABLED == 'true' &&
-      format('["self-hosted","linux","x64","libsparkpq-research-linux","research-run-{0}-{1}"]', github.run_id, github.run_attempt) || '"ubuntu-24.04"') }}
+      format('["self-hosted","linux","x64","libsparkpq-research-linux","firopq-kvm-primary","research-run-{0}-{1}"]', github.run_id, github.run_attempt) || '"ubuntu-24.04"') }}
     container: debian:trixie
     timeout-minutes: 30
     steps:
