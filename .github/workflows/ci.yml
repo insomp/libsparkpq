@@ -1,11 +1,28 @@
 name: libsparkpq research CI
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      linux_only:
+        description: Run the Linux build and sanitizers only
+        required: false
+        type: boolean
+        default: false
 jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        os: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.linux_only == true &&
+          '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+    runs-on: >-
+      ${{ fromJSON(matrix.os == 'ubuntu-latest' &&
+      github.repository == 'insomp/libsparkpq' && github.event.repository.private == true &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/packed-joint-threshold') &&
+      ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch') &&
+      vars.RESEARCH_RUNNER_ENABLED == 'true' &&
+      format('["self-hosted","linux","x64","libsparkpq-research-linux","research-run-{0}-{1}"]', github.run_id, github.run_attempt) || toJSON(matrix.os)) }}
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_TESTS=ON -DSPARKPQ_BUILD_EXAMPLES=ON
@@ -15,7 +32,12 @@ jobs:
       - run: cmake --build build-parent --config Release --parallel
       - run: ctest --test-dir build-parent -C Release --output-on-failure
   sanitizers:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(github.repository == 'insomp/libsparkpq' && github.event.repository.private == true &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/packed-joint-threshold') &&
+      ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch') &&
+      vars.RESEARCH_RUNNER_ENABLED == 'true' &&
+      format('["self-hosted","linux","x64","libsparkpq-research-linux","research-run-{0}-{1}"]', github.run_id, github.run_attempt) || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSPARKPQ_BUILD_TESTS=ON -DSPARKPQ_SANITIZERS=ON
