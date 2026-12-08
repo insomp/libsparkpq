@@ -1,4 +1,5 @@
 #include "shielded_wallet_v6.hpp"
+#include "shielded_index_v6.hpp"
 #include "shielded_member_v6.hpp"
 #include "wallet.hpp"
 #include <openssl/crypto.h>
@@ -24,7 +25,15 @@ namespace fs=std::filesystem;
 using n::Bytes;
 using n::Seed;
 void check(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
-void mkdir_private(const fs::path& dir){check(::mkdir(dir.c_str(),0700)==0,"new wallet directory required");}
+void sync_parent(const fs::path& path){
+    auto parent=path.parent_path();if(parent.empty())parent=".";
+    int fd=::open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    check(fd>=0,"open output directory");const bool ok=::fsync(fd)==0;::close(fd);
+    check(ok,"flush output directory");
+}
+void mkdir_private(const fs::path& dir){
+    check(::mkdir(dir.c_str(),0700)==0,"new wallet directory required");sync_parent(dir);
+}
 Bytes load(const fs::path& file,size_t max=8192){
     const auto size=fs::file_size(file);
     check(size<=max,"unexpected file size");
@@ -32,17 +41,23 @@ Bytes load(const fs::path& file,size_t max=8192){
     f.read(reinterpret_cast<char*>(b.data()),std::streamsize(size));check(bool(f),"read failed");
     return b;
 }
-void save(const fs::path& path,const Bytes& b,mode_t mode=0600){
-    const int fd=::open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,mode);
-    check(fd>=0,"new output file required");
-    size_t offset=0;
-    while(offset<b.size()){
-        const auto k=::write(fd,b.data()+offset,b.size()-offset);
-        if(k<0 && errno==EINTR)continue;
-        if(k<=0){::close(fd);fs::remove(path);throw std::runtime_error("write failed");}
-        offset+=size_t(k);
+void fill_file(int fd,const Bytes& bytes){
+    for(size_t offset=0;offset<bytes.size();){
+        const auto n=::write(fd,bytes.data()+offset,bytes.size()-offset);
+        if(n<0 && errno==EINTR)continue;
+        check(n>0,"write failed");offset+=size_t(n);
     }
-    if(::close(fd)!=0){fs::remove(path);throw std::runtime_error("close failed");}
+    check(::fsync(fd)==0,"flush output file");
+}
+template<class Writer> void save_new(const fs::path& path,mode_t mode,Writer write){
+    int fd=::open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,mode);
+    check(fd>=0,"new output file required");
+    try{write(fd);}
+    catch(...){::close(fd);fs::remove(path);throw;}
+    check(::close(fd)==0,"close failed");sync_parent(path);
+}
+void save(const fs::path& path,const Bytes& b,mode_t mode=0600){
+    save_new(path,mode,[&](int fd){fill_file(fd,b);});
 }
 Seed seed(const Bytes& b){check(b.size()==32,"expected 32-byte seed");Seed s{};std::copy(b.begin(),b.end(),s.begin());return s;}
 Seed chain_seed(std::string_view text){
@@ -87,8 +102,7 @@ void init(const n::OfflineSuite& suite,const Seed& chain,const std::string& chai
     save(dir/"base-roster.bin",roster);
     PrivateRoot tracker{w::new_root()};Bytes b(tracker.root.begin(),tracker.root.end());
     save(dir/"tracking.seed",b);clean(b);
-    auto wallet=vw::load_wallet(suite,chain,dir);
-    auto descriptor=vw::encode_address(vw::address(suite,wallet.view.incoming,0));
+    auto descriptor=vw::encode_address(vw::issue_address(suite,chain,dir,0));
     save(dir/"address.bin",descriptor,0644);save(public_file,descriptor,0644);
 }
 void print_receipt(const vw::Receipt& r,const std::string& tag={}){
@@ -104,8 +118,11 @@ int run(int argc,char** argv){
     else if(mode=="init" && argc==5)init(suite,chain,argv[2],argv[3],argv[4]);
     else if(mode=="address" && argc==6){
         const auto i=number(argv[4]);check(i<vw::address_limit,"published address cap");
-        auto wallet=vw::load_wallet(suite,chain,argv[3]);
-        save(argv[5],vw::encode_address(vw::address(suite,wallet.view.incoming,uint32_t(i))),0644);
+        save_new(argv[5],0644,[&](int fd){
+            // Claim the output path first. Publish descriptor bytes only after
+            // the wallet has durably registered this exact index.
+            fill_file(fd,vw::encode_address(vw::issue_address(suite,chain,argv[3],uint32_t(i))));
+        });
     }else if((mode=="pay"||mode=="issue") && (argc==8||argc==9)){
         auto a=vw::decode_address(load(argv[3]));check(a.chain==chain,"address on different chain");
         auto asset=number(argv[4]);check(asset<3,"asset must be 0..2");
@@ -122,7 +139,7 @@ int run(int argc,char** argv){
         auto wallet=vw::load_wallet(suite,chain,argv[3]);auto& fv=wallet.view;
         auto b=vw::encode_view(fv.incoming,mode=="export-fvk"?&fv.nk:nullptr);save(argv[4],b);clean(b);
     }else if(mode=="scan" && argc==5){
-        auto b=load(argv[3]);auto view=vw::decode_view(b);clean(b);check(view.incoming.chain==chain,"view key domain");
+        auto b=load(argv[3],1221+vw::registry::maximum_bytes);auto view=vw::decode_view(b);clean(b);check(view.incoming.chain==chain,"view key domain");
         auto note=vw::decode_shielded_note(load(argv[4],vw::shielded_note_bytes));
         auto r=vw::scan(suite,view.incoming,note);check(bool(r),"receipt unavailable");
         std::string tag;

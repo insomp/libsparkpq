@@ -1,4 +1,5 @@
 #include "shielded_wallet_v6.hpp"
+#include "shielded_index_v6.hpp"
 #include <bloom/shake.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -148,7 +149,8 @@ Wallet load_wallet(const OfflineSuite& suite,const Seed& chain,const std::filesy
     std::copy(raw.begin(),raw.end(),root.begin());
     const auto roster=load(dir/"base-roster.bin",3*256);Policy roles;
     for(size_t i=0;i<3;++i)roles[i]=unpack_key(Span(roster).subspan(i*256,256));
-    return derive(suite,chain,root,roles);
+    auto wallet=derive(suite,chain,root,roles);
+    registry::read(suite,wallet.view.incoming,dir);return wallet;
 }
 Address address(const OfflineSuite& suite,const Incoming& v,uint32_t i) {
     auto index=counter(i);Address a{};a.chain=v.chain;a.d=permute(v,index,true);
@@ -183,20 +185,23 @@ Bytes encode_view(const Incoming& v,const owner::NullifierKey* nk) {
     packed_key(bytes,v.Q);check_roles(v.roles);
     for(const auto& r:v.roles)packed_key(bytes,r);
     if(nk)append(bytes,*nk);
-    append(bytes,derive_bytes<32>("view-checksum",{bytes}));return bytes;
+    append(bytes,derive_bytes<32>("view-checksum",{bytes}));
+    append(bytes,registry::encode(v));return bytes;
 }
 ViewingKey decode_view(const Bytes& b) {
     constexpr size_t prefix=5+3*32+4*256;
     require(b.size()>=prefix+32 && std::string_view(reinterpret_cast<const char*>(b.data()),4)=="SVK6","view key encoding");
     const bool full=b[4]==1;
-    require(b[4]<=1 && b.size()==prefix+32+(full?64:0),"invalid view class");
-    auto digest=derive_bytes<32>("view-checksum",{Span(b).first(b.size()-32)});
-    require(CRYPTO_memcmp(digest.data(),b.data()+b.size()-32,32)==0,"view key checksum");
+    const size_t base=prefix+32+(full?64:0);
+    require(b[4]<=1 && b.size()>=base && b.size()<=base+registry::maximum_bytes,"invalid view class");
+    auto digest=derive_bytes<32>("view-checksum",{Span(b).first(base-32)});
+    require(CRYPTO_memcmp(digest.data(),b.data()+base-32,32)==0,"view key checksum");
     ViewingKey k{};auto& v=k.incoming;
     std::copy_n(b.begin()+5,32,v.chain.begin());std::copy_n(b.begin()+37,32,v.z.begin());
     std::copy_n(b.begin()+69,32,v.kdiv.begin());v.Q=unpack_key(Span(b).subspan(101,256));
     for(size_t j=0;j<3;++j)v.roles[j]=unpack_key(Span(b).subspan(357+256*j,256));
     check_roles(v.roles);if(full){k.nk.emplace();std::copy_n(b.begin()+prefix,64,k.nk->begin());}
+    if(b.size()>base)v.issued=registry::decode(v,Span(b).subspan(base));
     return k;
 }
 Payment pay(const OfflineSuite& suite,const Address& a,uint8_t asset,uint64_t amount,bool issuance,const Bytes& memo) {
@@ -234,6 +239,7 @@ std::optional<Receipt> scan(const OfflineSuite& suite,const Incoming& v,const Fu
         auto a=address(suite,v,i);
         auto rebuilt=dk::encrypt(a.t,d,m);
         if(CRYPTO_memcmp(rebuilt.data(),ct.data(),ct.size())!=0)return {};
+        if(!std::binary_search(v.issued.begin(),v.issued.end(),i))return {};
         if(plain[16]>1 || plain[26]>31 || std::any_of(plain.begin()+27+plain[26],plain.end(),[](auto x){return x!=0;}))return {};
         const bool issued=plain[16]!=0;auto asset=plain[17];auto amount=number(Span(plain).subspan(18,8));
         check_terms(asset,amount,issued);

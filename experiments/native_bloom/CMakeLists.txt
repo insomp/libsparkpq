@@ -70,7 +70,7 @@ if(SPARKPQ_BUILD_PQ_WALLET)
     else()
         find_package(OpenSSL 3.5 REQUIRED COMPONENTS Crypto)
     endif()
-    add_library(sparkpq_bloom_wallet STATIC wallet.cpp threshold_recovery.cpp diversified_kyber.cpp shielded_wallet_v6.cpp)
+    add_library(sparkpq_bloom_wallet STATIC wallet.cpp threshold_recovery.cpp diversified_kyber.cpp shielded_wallet_v6.cpp shielded_index_v6.cpp)
     target_link_libraries(sparkpq_bloom_wallet PUBLIC sparkpq_bloom_experiment OpenSSL::Crypto)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(sparkpq_shielded_wallet_tool shielded_wallet_tool.cpp)
@@ -95,6 +95,9 @@ if(SPARKPQ_BUILD_PQ_WALLET)
         add_executable(sparkpq_shielded_transfer_v6_tool shielded_transfer_tool.cpp)
         target_compile_definitions(sparkpq_shielded_transfer_v6_tool PRIVATE SPARKPQ_TRANSFER_V6=1)
         target_link_libraries(sparkpq_shielded_transfer_v6_tool PRIVATE sparkpq_bloom_wallet sparkpq_shielded_scale_v6)
+        add_test(NAME sparkpq_shielded_issued_v6_tests
+                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shielded_issued_v6_test.py"
+                         $<TARGET_FILE:sparkpq_shielded_wallet_v6_tool> $<TARGET_FILE:sparkpq_shielded_transfer_v6_tool>)
         add_test(NAME sparkpq_shielded_transfer_v6_binding_tests
                  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shielded_transfer_test.py"
                          $<TARGET_FILE:sparkpq_shielded_wallet_v6_tool> $<TARGET_FILE:sparkpq_shielded_transfer_v6_tool>)

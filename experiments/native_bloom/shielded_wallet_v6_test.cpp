@@ -13,6 +13,14 @@ int main()try {
     n::threshold::Policy roles;
     for(size_t j=0;j<3;++j)roles[j]=suite.master(n::Seed{uint8_t(70+j)}).pk;
     auto keys=w::derive(suite,chain,root,roles),other=w::derive(suite,chain,n::Seed{99},roles);
+    keys.view.incoming.issued={0,w::address_limit-1};
+    auto gap=w::pay(suite,w::address(suite,keys.view.incoming,7),1,19);
+    check(!w::scan(suite,keys.view.incoming,gap.note),"unissued address credited");
+    // Exercise the full bitmap branch without performing thousands of KEM operations.
+    auto many=keys.view.incoming;
+    many.issued.clear();
+    for(uint32_t i=0;i<110000;i+=2)many.issued.push_back(i);
+    check(w::decode_view(w::encode_view(many)).incoming.issued==many.issued,"dense issuance export");
     auto iv=w::decode_view(w::encode_view(keys.view.incoming));
     auto full=w::decode_view(w::encode_view(keys.view.incoming,&keys.view.nk));
     check(!iv.nk && full.nk==keys.view.nk,"incoming and full view-key tiers");

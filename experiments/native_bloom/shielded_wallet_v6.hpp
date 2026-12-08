@@ -18,6 +18,7 @@ struct Address {
 };
 struct Incoming {
     ~Incoming();
+    std::vector<uint32_t> issued; // Sorted local issuance history or exported snapshot.
     Seed chain{},z{},kdiv{};
     Coeffs Q;
     Policy roles;
@@ -35,6 +36,11 @@ struct Receipt {
 struct Payment { ~Payment(); FundedCoin note; values::Opening opening; };
 Wallet derive(const OfflineSuite&,const Seed& chain,const Seed& private_root,const Policy& base_roles);
 Wallet load_wallet(const OfflineSuite&,const Seed& chain,const std::filesystem::path& private_directory);
+// The Linux wallet tool records issuance durably before returning a descriptor.
+#ifdef __linux__
+Address issue_address(const OfflineSuite&,const Seed& chain,const std::filesystem::path& private_directory,uint32_t index);
+#endif
+// Pure derivation for reconstructing previously issued descriptors.
 Address address(const OfflineSuite&,const Incoming&,uint32_t index);
 Payment pay(const OfflineSuite&,const Address&,uint8_t asset,uint64_t amount,bool issuance=false,const Bytes& memo={});
 std::optional<Receipt> scan(const OfflineSuite&,const Incoming&,const FundedCoin&);
