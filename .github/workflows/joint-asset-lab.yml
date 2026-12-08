@@ -1,7 +1,7 @@
 name: Joint asset and authorization lab
 on:
   push:
-    branches: [research/joint-assets-threshold]
+    branches: [research/joint-assets-threshold, research/packed-joint-threshold]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +25,16 @@ jobs:
           cmake --build build --target sparkpq_joint_asset_lab_tool --parallel 2
           mkdir results
           set -o pipefail
-          build/experiments/native_bloom/sparkpq_joint_asset_lab_tool results/public | tee results/benchmark.csv
+          fixture_dir="$RUNNER_TEMP/jal-v2"
+          if [ "$GITHUB_REF_NAME" = "research/joint-assets-threshold" ]; then
+            fixture_dir=results/public
+          fi
+          build/experiments/native_bloom/sparkpq_joint_asset_lab_tool "$fixture_dir" v2 | tee results/benchmark.csv
+      - name: Verify native FIRO and test USDC and USDT in one proof
+        run: |
+          set -o pipefail
+          build/experiments/native_bloom/sparkpq_joint_asset_lab_tool "$RUNNER_TEMP/jal-v3" v3 3 | tee results/three-asset-benchmark.csv
+          ctest --test-dir build --output-on-failure -R '^sparkpq_joint_disclosed_funded_tests$' --no-tests=error
       - uses: actions/upload-artifact@v4
         with:
           name: joint-asset-lab

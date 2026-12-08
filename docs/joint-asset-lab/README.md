@@ -1,5 +1,7 @@
 # Joint asset and authorization proof laboratory
 
+[Three-asset FIRO, test USDC and test USDT experiment](three-assets/README.md)
+
 [Compact witness follow-up, IEEE paper, raw runs and masked-response accounting](compact/README.md). The default generator now uses v2. Pass `v1` explicitly to reproduce the original profile described below.
 
 Research component, 8 December 2026. The experiment uses the native binary-witness BLOOM relation to prove a joint two-input/two-output opening over two fixed asset classes and knowledge of two out of three independent signing-key preimages. The three public keys are part of the statement; the choice of two witnesses is internal to the proof. A single fixture generator holds the selected secrets. This does not implement a threshold signing protocol between mutually distrusting devices, address-derived ownership, a private payment, tags, a funded ledger, arbitrary assets, NFTs, or an anonymity set of distinct coins.

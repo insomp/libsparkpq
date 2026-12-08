@@ -38,9 +38,12 @@ class Bits:
 
 
 def fields(statement, proof, hinted):
-    if len(statement) != 1324 or statement[:3] != b"JAL" or statement[3] not in (1, 2):
+    layouts = {1: (1324, 166), 2: (1324, 142), 3: (1708, 232)}
+    if len(statement) < 4 or statement[:3] != b"JAL" or statement[3] not in layouts:
         raise ValueError("unsupported statement")
-    width = {1: 166, 2: 142}[statement[3]]
+    length, width = layouts[statement[3]]
+    if len(statement) != length:
+        raise ValueError("invalid statement length")
     d, ncm, m2 = 64, 21, 61
     b = Bits(proof)
     if hinted and b.read(32) != 0x31484E41:

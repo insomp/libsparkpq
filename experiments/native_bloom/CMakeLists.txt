@@ -109,4 +109,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(sparkpq_joint_asset_lab PUBLIC sparkpq_bloom_experiment)
     add_executable(sparkpq_joint_asset_lab_tool joint_asset_lab_tool.cpp)
     target_link_libraries(sparkpq_joint_asset_lab_tool PRIVATE sparkpq_joint_asset_lab)
+    add_test(NAME sparkpq_joint_disclosed_funded_tests
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/joint_disclosed_test.py"
+                     $<TARGET_FILE:sparkpq_joint_asset_lab_tool>)
 endif()
