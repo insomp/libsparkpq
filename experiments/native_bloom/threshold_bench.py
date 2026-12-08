@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Run the native funded-threshold proof experiment against a local spent-tag model.
+
+The separate Firo regtest authenticates deposits and consumes the real carrier
+UTXO. This runner measures the same public proof implementation on two note
+records. Private device/coordinator state is confined to a temporary directory.
+"""
+import argparse
+import csv
+import hashlib
+import io
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+PRINCIPAL = 100_000_000
+FEE = 10_000
+
+
+def h(label, *items):
+    hsh = hashlib.sha256(label.encode("ascii"))
+    for b in items:
+        hsh.update(len(b).to_bytes(8, "little"))
+        hsh.update(b)
+    return hsh.digest()
+
+
+def context(chain, root, prevout, script):
+    return (b"T3CT" + chain + root + b"\x01" + prevout +
+            struct.pack("<QQI", PRINCIPAL, FEE, len(script)) + script)
+
+
+def write_csv(path, rows):
+    with path.open("x", newline="") as f:
+        out = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
+        out.writeheader()
+        out.writerows(rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--results", type=Path, required=True)
+    args = parser.parse_args()
+    tool = args.bin.resolve()
+    results = args.results.resolve()
+    results.mkdir()
+    pay_rows, spends = [], []
+
+    with tempfile.TemporaryDirectory(prefix="sparkpq-threshold-") as temp:
+        path = Path(temp)
+        def run(*cmd, expect=True):
+            p = subprocess.run([str(tool), *map(str, cmd)], cwd=path, capture_output=True,
+                               text=True, timeout=900)
+            if (p.returncode == 0) != expect:
+                raise RuntimeError(f"{cmd[0]} unexpected return {p.returncode}: {p.stderr.strip()}")
+            return p.stdout
+
+        def row(*cmd):
+            rows = list(csv.DictReader(io.StringIO(run(*cmd))))
+            if len(rows) != 1:
+                raise RuntimeError("missing or repeated benchmark result")
+            return rows[0]
+
+        chain = os.urandom(32)
+        run("init", chain.hex(), "keys", "address")
+        coins = []
+        mint_ids = []
+        for i in range(2):
+            coin = path / f"coin-{i}.bin"
+            coins.append(coin)
+            payment = row("pay", chain.hex(), "address", coin)
+            pay_rows.append({"receipt": i + 1, **payment})
+            mint_ids.append(os.urandom(32))
+        if coins[0].read_bytes() == coins[1].read_bytes() or mint_ids[0] == mint_ids[1]:
+            raise RuntimeError("independent offline payments must differ")
+        pool_root = h("threshold-bench/deposits", *mint_ids, *(c.read_bytes() for c in coins))
+        prevout = h("threshold-bench/carrier", pool_root)
+        tags = set()
+        balance = 2 * PRINCIPAL
+
+        # Retry AC before spending coin 2. The pool can still cover the payout.
+        # Both deposits persist in the pool ring throughout these transitions.
+        for receipt, label, slots, accept in [(0, "AB", (0, 1), True),
+                                               (0, "AC_retry", (0, 2), False),
+                                               (1, "BC", (1, 2), True)]:
+            if label == "BC":
+                # Simulate losing only the coordinator's tracking root. An explicit
+                # recovery uses the available B and C devices' tracking backups.
+                # Their independent signing roots remain inside their respective devices.
+                (path / "keys" / "tracking.seed").unlink()
+                run("recover-tracker", chain.hex(), "keys", 1, 1, expect=False)
+                run("recover-tracker", chain.hex(), "keys", *slots, expect=False)
+                for slot in slots:
+                    run("approve-recovery", path / "keys" / f"device-{slot}", "address")
+                run("recover-tracker", chain.hex(), "keys", *slots)
+            script = b"\x76\xa9\x14" + os.urandom(20) + b"\x88\xac"
+            ctx = path / f"context-{label}.bin"
+            ctx.write_bytes(context(chain, pool_root, prevout, script))
+            tx = path / f"spend-{label}.bin"
+            for slot in slots:
+                device = path / "keys" / f"device-{slot}"
+                if label == "AB" and slot == 0:
+                    run("approve-context", device, ctx, script.hex(), FEE + 1, expect=False)
+                run("approve-context", device, ctx, script.hex(), FEE)
+            result = row("spendctx-reviewed", ctx, "keys", *slots, receipt, tx, *coins)
+            for slot in slots:
+                (path / "keys" / f"device-{slot}" / "approved-context.bin").unlink()
+            tag = run("inspect", tx).strip()
+            if tag != result["tag"] or len(bytes.fromhex(tag)) != 32:
+                raise RuntimeError("serialized spend tag mismatch")
+            if balance < PRINCIPAL:
+                raise RuntimeError("fixture would reject for insufficient public funding")
+            eligible = tag not in tags
+            if eligible != accept:
+                raise RuntimeError("unexpected spent-tag admission")
+            if eligible:
+                tags.add(tag)
+                balance -= PRINCIPAL
+                pool_root = h("threshold-bench/spent", pool_root, bytes.fromhex(tag))
+                prevout = h("threshold-bench/next-carrier", prevout, tx.read_bytes())
+            if label == "AB":
+                run("controls", ctx, tx, *coins)
+            spends.append({"case": label, "receipt": receipt + 1,
+                           "admission": "accepted" if accept else "duplicate_tag", **result})
+            # Emit only the public row as soon as each potentially slow proof completes.
+            print(f"{label}: {spends[-1]['admission']}, {result['wire_bytes']} bytes", flush=True)
+        if balance != 0 or len(tags) != 2 or spends[0]["tag"] == spends[2]["tag"]:
+            raise RuntimeError("wrong final balance or nullifier count")
+
+    write_csv(results / "payments.csv", pay_rows)
+    write_csv(results / "spends.csv", spends)
+    (results / "controls.txt").write_text(
+        "Two public-only senders paid the same offline address. Independent signer processes recomputed each spend digest.\n"
+        "AB accepted for receipt 1. AC generated a valid proof at the current root for receipt 1; spent-tag model rejected it with enough balance remaining. BC accepted for receipt 2.\n"
+        "B and C restored the descriptor-matched tracking root after coordinator loss, then separately signed for receipt 2.\n"
+        "Wrong operator-approved fee, missing approval, repeated approval, identical verification key, changed root and changed exit rejected.\n"
+        "The host-funded Firo consensus regression is separate from this local state-model benchmark.\n")
+
+
+if __name__ == "__main__":
+    main()

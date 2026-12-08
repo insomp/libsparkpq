@@ -202,7 +202,7 @@ bool Suite::verify_values(const std::vector<bloom::Poly>& ins,const std::vector<
 
 
 namespace {
-constexpr size_t OFF_NONCE_COL=OFFLINE_KEY+1+2*R, OFF_RESULT_COL=OFF_NONCE_COL+6, OFF_PREFIX=(OFF_RESULT_COL+4)*D;
+constexpr size_t OFF_NONCE_COL=OFFLINE_NONCE_POLY, OFF_RESULT_COL=OFFLINE_RESULT_POLY, OFF_PREFIX=OFFLINE_PREFIX_POLYS*D;
 constexpr size_t OFF_PROOF_CAP=2*1024*1024;
 Seed offline_seed(const Seed& in){
     Seed out{};auto b=domain("FiroPQ/offline-suite/research/v2",in);bloom::Shake256(b).squeeze(out);return out;
@@ -227,6 +227,7 @@ OfflineSuite::OfflineSuite(Seed seed):values_(suite_id(seed)){
     // No linear master or mask component in the public tag.
 }
 bloom::KeyPair OfflineSuite::master(const Seed& seed)const{return bloom::keygen(values_.base_,seed);}
+PolyVec OfflineSuite::mask_polynomials(const Seed& mask_seed)const{return offmask(seed(),mask_seed);}
 Coeffs OfflineSuite::diversify(const Coeffs& master_public,const Seed& mask_seed)const{
     require(residues(master_public,2*D)&&std::any_of(master_public.begin(),master_public.end(),[](auto x){return x!=0;}),"master key");
     const auto r=offmask(seed(),mask_seed);Coeffs out=master_public;
@@ -251,12 +252,13 @@ Coeffs OfflineSuite::tag(const SecretKey& s)const{
     for(size_t i=0;i<2;++i)for(size_t j=0;j<D;++j)out.push_back(uint16_t(bit((2*i)*D+j)+2*bit((2*i+1)*D+j)));
     return out;
 }
-bloom::PublicParams OfflineSuite::parameters(std::vector<bloom::LinearConstraint> equations,size_t m)const{
+bloom::PublicParams OfflineSuite::parameters(std::vector<bloom::LinearConstraint> equations,size_t m,size_t rows,const Seed* proof_seed)const{
+    require(rows==10 || rows==14,"offline row dimensions");
     require(m>=OFF_PREFIX/D&&m<=6250,"offline circuit dimensions");
-    auto p=make_params(1,0,true);p.n=10;p.nB=2;p.m=m;p.m1=m+1;
+    auto p=make_params(1,0,true);p.n=rows;p.nB=2;p.m=m;p.m1=m+1;
     p.s1=1.2*140*std::sqrt(double(m*D+1));p.s3=std::sqrt(337.0)*std::sqrt(double(m*D+2));
     // No security estimate is available for this very large witness.
-    auto gen=p;gen.n=1;gen.nB=1;auto pp=setup(gen,seed());pp.prm=p;pp.experimental=true;pp.extra=std::move(equations);
+    auto gen=p;gen.n=1;gen.nB=1;auto pp=setup(gen,proof_seed?*proof_seed:seed());pp.prm=p;pp.experimental=true;pp.extra=std::move(equations);
     pp.A.assign(p.n*m,Poly{});pp.B.assign(p.nB*m,Poly{});
     pp.Ah.assign(p.n*m,NttPoly{});pp.Bh.assign(p.nB*m,NttPoly{});
     auto A=[&](size_t row,size_t col,const Poly& a){pp.A[row*m+col]=a;pp.Ah[row*m+col]=to_ntt(a);};
@@ -278,12 +280,17 @@ bloom::Ring OfflineSuite::ring(const std::vector<Coin>& coins,const Poly& refres
         r.coeffs.insert(r.coeffs.end(),c.key.begin(),c.key.end());for(auto x:c.commitment)r.coeffs.push_back(uint16_t(x));for(auto x:refreshed)r.coeffs.push_back(uint16_t(x));append_bits(r.coeffs,n);}
     return r;
 }
-Bytes OfflineSuite::sign_member(const std::vector<Coin>& coins,const SpendWitness& w,const Input& in,const Bytes& msg,const Seed& rnd)const{
-    require(w.index<coins.size()&&w.owner.coin.key==coins[w.index].key&&w.owner.coin.commitment==coins[w.index].commitment&&public_key(w.owner.secret)==w.owner.coin.key,"offline ownership");
+std::vector<uint8_t> OfflineSuite::member_prefix(const SpendWitness& w,const Input& in)const{
+    require(public_key(w.owner.secret)==w.owner.coin.key,"offline ownership");
     require(w.owner.opening.amount==w.refreshed.amount&&values_.commit(w.owner.opening)==w.owner.coin.commitment&&values_.commit(w.refreshed)==in.refreshed&&tag(w.owner.secret)==in.tag,"offline value/tag");
     auto polys=binary_polys(w.owner.secret,OFFLINE_KEY);polys.push_back(bits(w.refreshed.amount-1));
     polys.insert(polys.end(),w.owner.opening.randomness.begin(),w.owner.opening.randomness.end());polys.insert(polys.end(),w.refreshed.randomness.begin(),w.refreshed.randomness.end());
     auto prefix=flatten(polys).s;prefix.resize(OFF_PREFIX);byte_bits(prefix,OFF_NONCE_COL*D,nonce(w.owner.coin.key));
+    return prefix;
+}
+Bytes OfflineSuite::sign_member(const std::vector<Coin>& coins,const SpendWitness& w,const Input& in,const Bytes& msg,const Seed& rnd)const{
+    require(w.index<coins.size()&&w.owner.coin.key==coins[w.index].key&&w.owner.coin.commitment==coins[w.index].commitment,"offline ownership");
+    auto prefix=member_prefix(w,in);
     auto circuit=offline_circuit::build(std::move(prefix),0,OFF_NONCE_COL*D,OFF_RESULT_COL*D);
     require(offline_circuit::satisfied(circuit),"offline PRF circuit");size_t m=(circuit.bits.size()+D-1)/D;circuit.bits.resize(m*D);
     auto pp=parameters(std::move(circuit.equations),m);auto r=ring(coins,in.refreshed);

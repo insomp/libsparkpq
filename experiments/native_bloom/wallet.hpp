@@ -3,7 +3,10 @@
 #include "offline.hpp"
 #include <optional>
 
+namespace sparkpq::native_bloom::threshold { struct FundedCoin; }
+
 namespace sparkpq::native_bloom::wallet {
+struct ThresholdOwned;
 // Experimental one-time invoice addresses, not reusable stealth addresses.
 // Exported view root and issued public addresses permit scanning, not spending.
 using Root=std::array<uint8_t,32>;
@@ -57,6 +60,9 @@ public:
     OfflineView view()const;
     std::optional<Owned> recover(const Coin&)const;
 private:
+    friend std::optional<ThresholdOwned> recover_threshold(const OfflineSuite&,const OfflineWallet&,
+            const std::array<Coeffs,3>&,const threshold::FundedCoin&);
+    bloom::SecretKey recover_key(const Seed& mask) const;
     OfflineSuite suite_;Seed chain_;Root spending_,viewing_;
 };
 std::vector<Received> scan_view(const Suite&,const View&,const std::vector<Issued>&,

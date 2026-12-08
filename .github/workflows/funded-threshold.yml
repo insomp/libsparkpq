@@ -1,0 +1,44 @@
+name: Private funded threshold experiment
+on:
+  push:
+    branches: [research/joint-assets-threshold]
+    paths:
+      - 'experiments/native_bloom/**'
+      - '.github/workflows/funded-threshold.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  funded:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 30
+    steps:
+      - run: apt-get update && apt-get install -y ca-certificates git cmake g++ libboost-dev libssl-dev python3
+      - uses: actions/checkout@v4
+      - name: Verify pinned BLOOM sources
+        run: |
+          git init --object-format=sha256 bloom-lrs
+          git -C bloom-lrs remote add origin https://github.com/reubenyap/bloom-lrs.git
+          git -C bloom-lrs fetch --depth=1 origin dc348a1d8eacd739b6afbba37bd535acd6138988aba8d5c23d03d01aaa0073d5
+          git -C bloom-lrs checkout --detach FETCH_HEAD
+          python3 experiments/native_bloom/prepare.py bloom-lrs --check
+      - name: Build library, signers and regression tests
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BUILD_PQ_WALLET=ON -DSPARKPQ_BLOOM_SOURCE_DIR="$PWD/bloom-lrs"
+          cmake --build build --target sparkpq_threshold_bench sparkpq_threshold_wallet_tests sparkpq_threshold_member_tests sparkpq_threshold_wire_tests --parallel 2
+          build/experiments/native_bloom/sparkpq_threshold_wallet_tests
+          build/experiments/native_bloom/sparkpq_threshold_member_tests
+          build/experiments/native_bloom/sparkpq_threshold_wire_tests
+      - name: Run offline two-payment scenario
+        run: |
+          python3 experiments/native_bloom/threshold_bench.py --bin build/experiments/native_bloom/sparkpq_threshold_bench --results build/threshold-results
+          cat build/threshold-results/spends.csv
+          cat build/threshold-results/controls.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: funded-threshold-benchmarks
+          path: |
+            build/threshold-results/payments.csv
+            build/threshold-results/spends.csv
+            build/threshold-results/controls.txt

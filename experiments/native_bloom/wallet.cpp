@@ -1,4 +1,5 @@
 #include "wallet.hpp"
+#include "threshold_wallet.hpp"
 #include <openssl/evp.h>
 #ifdef SPARKPQ_USE_OQS
 #include <oqs/oqs.h>
@@ -108,8 +109,8 @@ std::optional<Bytes> decrypt(const Root& key,std::span<const uint8_t> nonce,std:
       EVP_DecryptFinal_ex(ctx.get(),p.data()+n,&m)==1&&size_t(n+m)==size;
     if(!ok){OPENSSL_cleanse(p.data(),p.size());return {};}return p;
 }
-Bytes opening_bytes(const Opening& o){
-    Bytes p;integer(p,o.amount,8);for(const auto& a:o.randomness)for(size_t i=0;i<bloom::D;i+=8){
+Bytes opening_bytes(const Opening& o,size_t reserve=BODY){
+    Bytes p;p.reserve(reserve);integer(p,o.amount,8);for(const auto& a:o.randomness)for(size_t i=0;i<bloom::D;i+=8){
         uint8_t x=0;for(unsigned j=0;j<8;++j){need(a[i+j]<=1,"nonbinary opening");x|=uint8_t(a[i+j]<<j);}p.push_back(x);}
     need(p.size()==BODY,"opening size");return p;
 }
@@ -297,9 +298,176 @@ std::optional<PaymentNote> scan_offline(const OfflineSuite& s,const OfflineView&
 }
 std::optional<Owned> OfflineWallet::recover(const Coin& c)const{
     auto v=view();auto r=receive_offline(suite_,v,c);OPENSSL_cleanse(v.root.data(),v.root.size());if(!r)return {};
-    auto master=suite_.master(spending_);auto sk=suite_.spend_key(master.sk,r->mask);OPENSSL_cleanse(master.sk.s.data(),master.sk.s.size());
+    auto sk=recover_key(r->mask);
     need(suite_.public_key(sk)==c.key,"offline spending witness");return Owned{c,std::move(r->opening),std::move(sk)};
 }
+
+bloom::SecretKey OfflineWallet::recover_key(const Seed& mask)const{
+    auto master=suite_.master(spending_);
+    auto sk=suite_.spend_key(master.sk,mask);
+    OPENSSL_cleanse(master.sk.s.data(),master.sk.s.size());
+    return sk;
+}
+
+namespace {
+constexpr size_t THRESHOLD_PLAIN=BODY+3*32;
+constexpr size_t THRESHOLD_NOTE=1+CT+NONCE+THRESHOLD_PLAIN+AUTH;
+constexpr size_t THRESHOLD_ADDRESS=4+ADDRESS+3*KEY*2+32;
+constexpr std::array<uint8_t,4> THRESHOLD_MAGIC{'S','T','A',3};
+static_assert(THRESHOLD_NOTE==1413);
+
+bool valid_roles(const threshold::Policy& roles){
+    for(size_t i=0;i<roles.size();++i){
+        const auto& key=roles[i];
+        if(key.size()!=KEY || std::any_of(key.begin(),key.end(),[](auto x){return x>=bloom::P;}) ||
+           std::none_of(key.begin(),key.end(),[](auto x){return x!=0;})) return false;
+        for(size_t j=0;j<i;++j) if(key==roles[j]) return false;
+    }
+    return true;
+}
+
+// Scope erasure covers failed KEM imports, AEAD checks and invalid public records.
+struct TemporarySeed {
+    Root bytes{};
+    ~TemporarySeed(){OPENSSL_cleanse(bytes.data(),bytes.size());}
+};
+struct TemporaryPlain {
+    Bytes bytes;
+    ~TemporaryPlain(){if(!bytes.empty()) OPENSSL_cleanse(bytes.data(),bytes.size());}
+};
+
+Bytes threshold_ad(const ThresholdAddress& address,const threshold::FundedCoin& f,
+                   std::span<const uint8_t> kem){
+    const std::string_view label="FiroPQ/threshold-receipt/v3";
+    Bytes ad(label.begin(),label.end());
+    append(ad,checksum(encode_threshold_address(address)));
+    for(auto x:f.coin.key) integer(ad,x,2);
+    for(auto x:f.coin.commitment) integer(ad,x,2);
+    for(const auto& role:f.roles) for(auto x:role) integer(ad,x,2);
+    append(ad,kem);
+    return ad;
+}
+
+struct ThresholdDecoded {
+    ThresholdScanned scanned;
+    Seed tracking_mask{};
+    ~ThresholdDecoded(){
+        OPENSSL_cleanse(tracking_mask.data(),tracking_mask.size());
+        for(auto& m:scanned.masks) OPENSSL_cleanse(m.data(),m.size());
+    }
+};
+
+std::optional<ThresholdDecoded> receive_threshold(const OfflineSuite& s,const OfflineView& view,
+        const threshold::Policy& roster,const threshold::FundedCoin& f){
+    if(view.address.suite!=s.seed() || !offline_shape(view.address) || !valid_roles(roster) ||
+       !valid_roles(f.roles) || !s.values().valid_coin(f.coin) || f.coin.note.size()!=THRESHOLD_NOTE ||
+       f.coin.note.front()!=3) return {};
+    try {
+        auto sk=offline_kem(view.root,view.address.chain,s.seed());
+        if(pub(sk)!=view.address.kem_key) return {};
+        const auto note=std::span<const uint8_t>(f.coin.note);
+        const auto kem=note.subspan(1,CT);
+        TemporarySeed ss,key;
+        if(!decaps(sk,kem,ss.bytes)) return {};
+        key.bytes=derive32(ss.bytes,"threshold-note-aead-v3",view.address.chain,s.seed(),0);
+        auto clear=decrypt(key.bytes,note.subspan(1+CT,NONCE),threshold_ad({view.address,roster},f,kem),
+                           note.subspan(1+CT+NONCE),THRESHOLD_PLAIN);
+        if(!clear) return {};
+        TemporaryPlain p{std::move(*clear)};
+        ThresholdDecoded result{};
+        result.tracking_mask=derive32(ss.bytes,"threshold-tracking-mask-v3",view.address.chain,s.seed(),0);
+        if(s.diversify(view.address.master_public,result.tracking_mask)!=f.coin.key) return {};
+        result.scanned.opening=opening(std::span<const uint8_t>(p.bytes).first(BODY));
+        if(s.values().commit(result.scanned.opening)!=f.coin.commitment) return {};
+        for(size_t i=0;i<roster.size();++i){
+            auto& m=result.scanned.masks[i];
+            std::copy_n(p.bytes.begin()+BODY+i*m.size(),m.size(),m.begin());
+            if(s.diversify(roster[i],m)!=f.roles[i]) return {};
+        }
+        return result;
+    }catch(const std::exception&){return {};}
+}
+} // namespace
+
+Bytes encode_threshold_address(const ThresholdAddress& a){
+    need(offline_shape(a.tracking)&&valid_roles(a.roster),"invalid threshold address");
+    need(std::none_of(a.roster.begin(),a.roster.end(),[&](const Coeffs& k){return k==a.tracking.master_public;}),
+         "tracking key reused in roster");
+    Bytes data(THRESHOLD_MAGIC.begin(),THRESHOLD_MAGIC.end());
+    append(data,encode_offline_address(a.tracking));
+    for(const auto& role:a.roster) for(auto x:role) integer(data,x,2);
+    append(data,checksum(data));
+    return data;
+}
+
+ThresholdAddress decode_threshold_address(const Bytes& data){
+    need(data.size()==THRESHOLD_ADDRESS && std::equal(THRESHOLD_MAGIC.begin(),THRESHOLD_MAGIC.end(),data.begin()),
+         "threshold address framing");
+    auto digest=checksum(std::span<const uint8_t>(data).first(data.size()-32));
+    need(CRYPTO_memcmp(digest.data(),data.data()+data.size()-32,32)==0,"threshold address checksum");
+    ThresholdAddress a;
+    auto at=data.begin()+THRESHOLD_MAGIC.size();
+    a.tracking=decode_offline_address(Bytes(at,at+ADDRESS));
+    at+=ADDRESS;
+    for(auto& role:a.roster){
+        role.resize(KEY);
+        for(auto& x:role){x=uint16_t(at[0])|(uint16_t(at[1])<<8);at+=2;}
+    }
+    (void)encode_threshold_address(a);
+    return a;
+}
+
+ThresholdPayment pay_threshold(const OfflineSuite& s,const Seed& chain,const ThresholdAddress& a,Amount amount){
+    (void)encode_threshold_address(a);
+    need(a.tracking.chain==chain && a.tracking.suite==s.seed(),"threshold address domain");
+    need(amount>0 && amount<=MAX_AMOUNT,"threshold amount");
+    TemporarySeed ss,tracking,key,rnd;
+    Bytes kem(CT);
+    auto pk=key_import(a.tracking.kem_key,false);
+    encaps(pk,kem,ss.bytes);
+    tracking.bytes=derive32(ss.bytes,"threshold-tracking-mask-v3",chain,s.seed(),0);
+    key.bytes=derive32(ss.bytes,"threshold-note-aead-v3",chain,s.seed(),0);
+    random(rnd.bytes);
+    ThresholdPayment payment;
+    payment.opening=s.values().blind(amount,rnd.bytes);
+    auto& f=payment.funded;
+    f.coin.key=s.diversify(a.tracking.master_public,tracking.bytes);
+    f.coin.commitment=s.values().commit(payment.opening);
+    TemporaryPlain plain{opening_bytes(payment.opening,THRESHOLD_PLAIN)};
+    TemporarySeed mask;
+    for(size_t i=0;i<a.roster.size();++i){
+        random(mask.bytes);
+        f.roles[i]=s.diversify(a.roster[i],mask.bytes);
+        append(plain.bytes,mask.bytes);
+    }
+    need(valid_roles(f.roles),"invalid funded policy keys");
+    std::array<uint8_t,NONCE> nonce{};
+    random(nonce);
+    auto ciphertext=encrypt(key.bytes,nonce,threshold_ad(a,f,kem),plain.bytes);
+    f.coin.note={3};append(f.coin.note,kem);append(f.coin.note,nonce);append(f.coin.note,ciphertext);
+    need(f.coin.note.size()==THRESHOLD_NOTE && s.values().valid_coin(f.coin),"invalid funded note");
+    return payment;
+}
+
+std::optional<ThresholdScanned> scan_threshold(const OfflineSuite& s,const OfflineView& view,
+        const threshold::Policy& roster,const threshold::FundedCoin& f){
+    auto received=receive_threshold(s,view,roster,f);
+    if(!received) return {};
+    return std::move(received->scanned);
+}
+
+std::optional<ThresholdOwned> recover_threshold(const OfflineSuite& s,const OfflineWallet& wallet,
+        const threshold::Policy& roster,const threshold::FundedCoin& f){
+    auto view=wallet.view();
+    auto received=receive_threshold(s,view,roster,f);
+    OPENSSL_cleanse(view.root.data(),view.root.size());
+    if(!received) return {};
+    auto secret=wallet.recover_key(received->tracking_mask);
+    need(s.public_key(secret)==f.coin.key,"threshold tracking witness");
+    return ThresholdOwned{{f.coin,std::move(received->scanned.opening),std::move(secret)},
+                          received->scanned.masks};
+}
+
 
 MintPQ Wallet::mint(const LabPool& pool,const Seed& funding,Amount value,Amount fee,const std::vector<Recipient>& recipients)const{
     need(pool.chain()==chain_&&pool.suite_seed()==suite_.seed()&&pool.funding_available(funding),"wrong pool/funding");
