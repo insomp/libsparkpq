@@ -120,3 +120,56 @@ edit("src/lrs.cpp",[
     }
     return tr;""")
 ])
+
+# Consensus-facing arithmetic experiment: compare exact integer quantities,
+# not a libm approximation. This is not a constant-time prover.
+p = dest / "src/lrs.cpp"
+s = p.read_text()
+s = s.replace("#include <algorithm>", "#include <algorithm>\n#include <boost/multiprecision/cpp_int.hpp>", 1)
+start = s.index("        double v[D], logscale = 0;")
+end = s.index("\n    }\n}", start)
+s = s[:start] + """        using boost::multiprecision::cpp_int;
+        std::array<cpp_int,D> v{};
+        for (std::size_t i=0;i<D;++i) v[i]=c[i];
+        for (unsigned sq=0;sq<6;++sq) {
+            std::array<cpp_int,D> w{};
+            for(std::size_t i=0;i<D;++i) for(std::size_t j=0;j<D;++j) {
+                if(i+j<D) w[i+j]+=v[i]*v[j]; else w[i+j-D]-=v[i]*v[j];
+            }
+            v=std::move(w);
+        }
+        cpp_int l1=0, limit=1;
+        for(const auto& a:v) l1 += a<0 ? -a : a;
+        for(unsigned i=0;i<64;++i) limit*=140;
+        if(l1>0 && l1<=limit) return poly_of(c);""" + s[end:]
+s = s.replace("double norm2(const std::vector<int64_t>& v) { double s = 0; for (auto x : v) s += double(x) * x; return s; }",
+"""using Exact = boost::multiprecision::cpp_int;
+Exact norm2(const std::vector<int64_t>& v) { Exact s=0; for(auto x:v) s+=Exact(x)*x; return s; }
+std::pair<Exact,Exact> width2(const Params& p,unsigned which) {
+    if(which==1) return {Exact(36)*140*140*(p.m*D+p.k+1),25};
+    if(which==2) return {Exact(36)*140*140*p.m2*D,25};
+    return {Exact(337)*(p.m*D+p.k+2),1};
+}
+int exact_rice(const Params& p,unsigned which) {
+    auto [a,b]=width2(p,which);
+    int k=0; while(a>=4*b){b*=4;++k;} return k;
+}""",1)
+for i in (1,2,3):
+    s=s.replace("rice_k(P.s"+str(i)+")","exact_rice(P,"+str(i)+")")
+old="""    if (norm2(z1) > P.s1 * P.s1 * 2 * double(m1 * D)) return false;
+    if (norm2(z2) > P.s2 * P.s2 * 2 * double(m2 * D)) return false;
+    if (norm2(z3) > TBOUND * TBOUND * double(RP) * P.s3 * P.s3) return false;"""
+new="""    const auto [a1,b1]=width2(P,1); const auto [a2,b2]=width2(P,2); const auto [a3,b3]=width2(P,3);
+    if (norm2(z1)*b1 > a1*2*m1*D) return false;
+    if (norm2(z2)*b2 > a2*2*m2*D) return false;
+    if (norm2(z3)*b3*625 > a3*1681*RP) return false;"""
+assert s.count(old)==1
+s=s.replace(old,new)
+# Exact encoding of randomness words; bound pathological prover retries.
+old="    std::memcpy(&v, b, 8);"
+assert s.count(old)==1
+s=s.replace(old,"    v=0; for(unsigned i=0;i<8;++i) v|=uint64_t(b[i])<<(8*i);")
+old="        if (stats) stats->attempts = attempt;"
+assert s.count(old)==1
+s=s.replace(old,"        if(attempt>4096) throw std::runtime_error(\"research prover retry limit\");\n"+old)
+p.write_text(s)
