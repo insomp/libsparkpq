@@ -4,6 +4,8 @@ S3T3 is the experimental three-input, four-output proof on the research branch. 
 
 The [research paper](paper.pdf) and its [LaTeX source](paper.tex) describe the protocol and funded experiments. The [benchmark results](benchmark.md) compare proof sizes and timings against v6 at 512 and 16,777,216 headers.
 
+The [updated paper](../shielded-v8/paper.pdf) compares this atomic three-asset payment with v8 payments that spend a single note and pay the fee in that note’s asset.
+
 ## What the proof checks
 
 Each input has a private index in the same authenticated set. The membership statement binds the selected note to its nullifier, refreshed value commitment, and two distinct authorized roles. At each recursion level the verifier hashes the transaction intent, level and all three ordered input transcripts before drawing the common challenge. It folds one public matrix, then applies each input's public commitment adjustment. The typed balance argument checks one integer conservation equation per asset with the public fee charged to native FIRO. The two signers review the same intent using independent keys and recompute the common terminal challenge from their ordered commitments.

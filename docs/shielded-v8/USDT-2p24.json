@@ -1,0 +1,112 @@
+{
+  "suite": "S1T8",
+  "asset": "test USDT",
+  "asset_id": 2,
+  "decimals": 6,
+  "input_notes": 1,
+  "output_notes": 2,
+  "inputs_atoms": [
+    7000013
+  ],
+  "outputs_atoms": [
+    6123456,
+    876210
+  ],
+  "fee_asset_id": 2,
+  "fee_atoms": 347,
+  "signer_slots": [
+    1,
+    2
+  ],
+  "headers": 16777216,
+  "wallet_issued_notes": 1,
+  "derived_headers": 16777215,
+  "pair_columns": 134217728,
+  "population_workers": 4,
+  "target_bytes": 20480,
+  "field_bytes": {
+    "membership": 65934,
+    "common_challenge": 32,
+    "value": 23506,
+    "device_0": 24010,
+    "device_1": 24004
+  },
+  "proof_body_bytes": 137486,
+  "proof_length_prefix_bytes": 16,
+  "serialized_proof_bytes": 137502,
+  "public_prefix_bytes": 5723,
+  "frame_bytes": 143225,
+  "serialized_proof_over_target_bytes": 117022,
+  "metrics": {
+    "draft": {
+      "elapsed_s": 29.429579447001743,
+      "peak_rss_kib": 794912,
+      "cpu_user_s": 93.121091,
+      "cpu_sys_s": 0.778374
+    },
+    "sign": {
+      "elapsed_s": 306.5129966120003,
+      "peak_rss_kib": 2409640,
+      "cpu_user_s": 1088.629595,
+      "cpu_sys_s": 21.818155
+    },
+    "verify": {
+      "elapsed_s": 56.79684093200194,
+      "peak_rss_kib": 2402676,
+      "cpu_user_s": 186.263878,
+      "cpu_sys_s": 5.382968
+    }
+  },
+  "sign_output": {
+    "frame_bytes": 143225,
+    "proof_body_bytes": 137486,
+    "membership_body_bytes": 65934,
+    "value_body_bytes": 23506,
+    "approval_body_bytes": 48014,
+    "joint_attempts": 9,
+    "joint_ms": 282220,
+    "first_passes": 9,
+    "first_columns": 1207959552
+  },
+  "verify_output": {
+    "population_ms": 24745.6,
+    "verify_ms": 32038.4,
+    "first_passes": 1,
+    "first_columns": 134217728
+  },
+  "fresh_process_verified": true,
+  "recovered_outputs": [
+    {
+      "address_index": 7,
+      "asset": 2,
+      "amount": 6123456
+    },
+    {
+      "address_index": 0,
+      "asset": 2,
+      "amount": 876210
+    }
+  ],
+  "funded_note_sha256": "2ebfc38791e45a0bd937ba1b54460064b66fe2548c167cbf02dbd181b2b321f1",
+  "frame_sha256": "72de559536b643e2a7dc2f455230f9a8aacf60b46622856b1f2e39191e6ba163",
+  "binary_sha256": {
+    "sparkpq_shielded_wallet_v6_tool": "3ea3bd9371c7026969aa09e895ec11275b7125559f0fa2420db1634b8eec2c7e",
+    "sparkpq_shielded_transfer_v8_tool": "37fe75876da2628b40f510d3d0a49ac24a225e598f984392e85b2c0c22ba22eb"
+  },
+  "machine": {
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "kernel": "6.18.64",
+    "arch": "x86_64",
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ]
+  }
+}

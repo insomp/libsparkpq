@@ -1,0 +1,166 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,amssymb,booktabs,array}
+\usepackage[a4paper,left=25mm,right=25mm,top=23mm,bottom=24mm]{geometry}
+\usepackage[font=small,labelfont=bf,labelsep=period,justification=raggedright,singlelinecheck=false]{caption}
+\usepackage{xcolor,float}
+\definecolor{ink}{HTML}{24465A}
+\usepackage[colorlinks=true,linkcolor=ink,citecolor=ink,urlcolor=ink]{hyperref}
+\hypersetup{pdftitle={One-Input Shielded Payments with Same-Asset Fees in SparkPQ},pdfauthor={SparkPQ research discussion draft}}
+\newcommand{\nf}{\operatorname{nf}}
+\setlength{\emergencystretch}{1em}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{2pt}
+\setlength{\textfloatsep}{9pt}
+\setlength{\intextsep}{6pt plus 2pt minus 1pt}
+\renewcommand{\arraystretch}{1.15}
+\raggedbottom
+\begin{document}
+\begin{center}
+{\LARGE\bfseries One-Input Shielded Payments\par with Same-Asset Fees in SparkPQ\par}
+\vspace{6pt}
+{\large Two-of-three authorization for FIRO, test USDC and test USDT}\par
+\vspace{5pt}
+SparkPQ research discussion draft\quad 8 December 2026
+\end{center}
+\begin{abstract}
+We implement a private payment with one funded input, two encrypted outputs, and two independent signers drawn from a three-key roster. The recipient amount, sender change, and fee are all denominated in the input asset. The public fee asset reveals which asset the transaction spends. At $2^{24}$ distinct headers, six full-scale trials for native FIRO, test USDC and test USDT across two environments produced complete serialized proofs of 137,452--137,502 bytes. Each exceeded a 20 KiB proof budget. Separate two-node regtest experiments exercised offline receipt, recovery, fee accounting, and rejection of new double-spend attempts against a live ledger. We identify the distinctions between this transaction shape, the preceding combined three-asset payment, and Reuben's original protocol.
+\end{abstract}
+
+\section{Three versions of the payment}
+Version 6 (v6) spends three funded notes, one per asset, into four outputs and charges its fee in FIRO. It proves each input's membership separately. Version 7 (v7) keeps that same shape and all three integer balances. Its inputs share one pass over the membership set at each recursion level and one terminal challenge with the value proof and signers. Version 8 (v8) spends a \emph{single} note of the selected asset. A payment to one recipient creates a second output for change in the same asset. Two of the owner's three independent signers must authorize it. A wallet paying all three assets in v8 produces three separate transactions~\cite{v6,v7,implementation}.
+
+The examples below give decimal display amounts. Every payment accepts user-selected integer numbers of the smallest asset unit, with eight decimal places for FIRO and six for each test token. Each row is a separate funded input and a separate proof. The FIRO, test USDC and test USDT experiments used the signer pairs A+B, A+C and B+C respectively~\cite{measurements}.
+\begin{center}\small
+\begin{tabular}{@{}lrrrr@{}}\toprule
+Asset & Input & Recipient & Change & Fee\\\midrule
+FIRO & 1.23456789 & 1.20000037 & 0.02456752 & 0.01000000\\
+Test USDC & 234.567891 & 234.567000 & 0.000574 & 0.000317\\
+Test USDT & 7.000013 & 6.123456 & 0.876210 & 0.000347\\\bottomrule
+\end{tabular}
+\end{center}
+Funding declares the input quantities publicly. For example, the test USDC payment consumes 234,567,891 atoms and creates 234,567,000 recipient atoms and 574 change atoms. The remaining 317 atoms pay the fee. The proof binds all four quantities to the same asset.
+
+\paragraph{Relation to Reuben's measurements.}
+Reuben's shared-key implementation at $2^{15}$ supports an aggregated payment in a single asset. An earlier three-input, four-output control measured 57,938 serialized bytes with median proving and verification times of 287.82 and 64.67 ms for eleven trials over one prebuilt set~\cite{reuben,v7}. The reference uses one spending key. Our experiments additionally authorize two distinct signer roles, use a different typed commitment statement, and measure cold processes over a larger population.
+
+\newpage
+\section{Reuben's construction and the new statement}
+Reuben's protocol uses a binary ownership witness, a public coin hash with a separate secret nullifier key $nk$, diversified receiving addresses, and two-row value commitments. The manuscript derives a rounded Module-LWR nullifier from the ownership key $P$, the value commitment $C$, and $nk$. Our implementation preserves the v6 wallet format embodying these choices, including the 48-byte tag
+\[
+\nf=\left\lfloor\bigl(\langle H_c(P,C),nk\rangle\bmod 65{,}437\bigr)/1{,}558\right\rfloor.
+\]
+The sender knows the public hash. Computing the tag also requires $nk$, held by the wallet and its full viewing key. This removes the sender-known additive tweak from the tag equation. A recipient can publish multiple diversifiers under one scanning root. The incoming viewing key recovers a note at an issued index, including its amount and asset. The full viewing key can additionally compute the note's nullifier~\cite{reuben,v6}. The fee asset and fee are public in v8. Revealing the fee asset consequently discloses the asset of the input and both outputs.
+
+\paragraph{A single real input.}
+The membership relation opens one hidden historical note to its ownership witness, a refreshed commitment, the nullifier, and two distinct eligible signer roles. One hidden input needs one membership calculation. At $2^{24}$ headers the expanded role-pair matrix contains $2^{27}$ columns, with six distinct ordered role pairs and two padding entries per header. Reuben's shared-set technique provides its cross-input benefit in the v7 three-input construction. In v8 the other two historical input witnesses are removed from the statement~\cite{v7,implementation}.
+
+\paragraph{Commitments and asset conservation.}
+For public asset $a$, each original commitment row has an asset-specific amount generator, a fixed label image and sixteen binary blinding polynomials. The verifier subtracts the commitment to $(a,0)$ with zero blinding from each of the three two-row commitments. The remainder must open under the amount generator for $a$ and the same blinding across both rows. Each opening commits one amount polynomial and sixteen binary blinding polynomials. The 64 binary amount bits represent the input $I$, payment $P_v$ and change $C_v$. The three witnesses satisfy $I=P_v+C_v+f$ for the public fee $f$.
+
+More precisely, let $X_j$ be byte $j$ of an amount, least significant first, and let $c_0=c_8=0$. For $j=0,\ldots,7$ the proof checks
+\[
+(P_v)_j+(C_v)_j+f_j+c_j=I_j+256c_{j+1}.
+\]
+Two bits encode each intermediate carry. The first equation bounds the next carry by two and the same bound follows at every later byte. For any encoded carry, the residual lies between $-1{,}023$ and $768$. Equality modulo 65,437 therefore enforces equality over the integers. The zero final carry excludes wrapping at $2^{64}$. A native regression exercises amounts and fees at $2^{64}-1$ and rejects a malformed witness claiming that two outputs plus a fee totaling $2^{64}$ came from zero input. Native FIRO consensus also limits amounts to available collateral and its money range~\cite{implementation,regtest}.
+
+\paragraph{Independent signers.}
+Each signer runs in a separate process and holds its own private key file. Both check their approval of the chain-bound intent. Membership, the three commitment openings and both signing devices contribute to one domain-separated terminal challenge. Each device checks that its own precommitment appears at its assigned position. Any rejected final response causes a fresh attempt by every participant. This process separation models independent keys on one machine. A hostile host or coordinator with access to both key files falls outside that isolation model.
+
+\newpage
+\section{Funded offline payments and fee collection}
+Two regtest nodes confirmed the payments on page 1 while the recipient's wallet directory was offline. After restoration, its incoming viewing key recovered each note's amount, asset and diversified address index. Its full viewing key also recovered the 48-byte nullifiers. The recipient subsequently spent its recovered test USDT note to an offline owner. The complete Firo transactions for the three initial payments occupied 147,038, 152,003, and 156,943 bytes respectively~\cite{regtest}.
+
+A second authorized pair generated a different proof spending the same FIRO input. Both nodes rejected the pending mempool conflict. After confirmation, both rejected a fresh proof for the same note at the new ledger root. A valid v7 three-input proof that also used the spent FIRO note was rejected on both nodes. Disconnecting and reconnecting the tested payment block restored the same state~\cite{regtest}.
+
+Native FIRO fees reduce the underlying collateral and pay the miner. A test-token fee keeps that collateral intact and creates a spendable-once fee receipt. Each outstanding receipt reserves one of the 63 note slots. A capacity test accepted 60 notes plus two outputs and one reservation, and rejected the same operation from 61 notes. A type-26 claim uses Firo's classical recoverable signature to authenticate the key controlling the active source block's first coinbase output. The regtest uses supported key-based reward scripts and zero-native-fee relay and mining settings.
+
+Miners redeemed 317 test USDC atoms and 347 test USDT atoms into shielded notes. Both nodes rejected unauthorized and repeated claims. A claim-block reorganization restored the receipt and shielded state. Two signers subsequently spent the 317-atom test USDC reward as 314 atoms for its recipient, 2 in change and a 1-atom fee. The final state contained 15 historical notes and 5 spent nullifiers. Two newly created token fee receipts remained pending. Its native collateral was 1.22456789 FIRO. The separate USDC and USDT claim transactions occupied 27,662 and 25,215 bytes respectively. Fee claims and complete Firo transactions were measured separately from the payment proof~\cite{regtest}.
+
+
+\section{Earlier measurements}
+The v6 and v7 measurements used the combined three-input, four-output transfer. Each version had one distribution of amounts for the three assets and one FIRO fee. Measurements are wall-clock times for cold process invocations on an AMD EPYC 9V74. The v6 verifier generated three membership folds. The v7 verifier used one shared first pass. The v7 prover repeated the whole joint attempt if any terminal response was rejected. For v6 the recorded retry count covers the value-and-device stage after individual membership proofs have completed~\cite{v6,v7}.
+\begin{center}\small
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Version & Headers & Proof body (B) & Frame (B) & Sign (s) & Verify (s)\\\midrule
+v6 & 512 & 274,469 & 285,717 & 1.61 & 1.78\\
+v7 & 512 & 273,632 & 284,872 & 40.43 & 1.31\\
+v6 & $2^{24}$ & 282,285 & 293,533 & 147.67 & 114.71\\
+v7 & $2^{24}$ & 281,455 & 292,695 & 418.65 & 55.26\\\bottomrule
+\end{tabular}
+\end{center}
+The wire encoding adds six four-byte field lengths to the v6 body and four to the v7 body. The full-size serialized proofs thus occupy 282,309 and 281,471 bytes respectively. The v7 full-size row uses the release-attributed trial with 14 attempts. An earlier verified trial took 56 attempts and 281,443 proof bytes. Its executable hash was sampled during linking~\cite{v7}.
+
+\newpage
+\section{Complete version 8 benchmarks}
+Every trial constructs one wallet-funded input note and two genuine encrypted outputs and launches two signing devices. Other headers are deterministic synthetic records. The wallets check the recipient and change outputs for their expected addresses, assets and amounts. After the private signing workspace is removed, a fresh verifier reconstructs the public set and checks the complete payment. At $2^{24}$ the set contains 16,777,215 synthetic headers and one real input. This population measures proof behavior at scale. The independent two-node test uses a funded regtest carrier capped at 63 historical notes~\cite{measurements,regtest}.
+
+\begin{table}[H]\centering\small
+\caption{One measured v8 payment per asset and population. Bytes are exact. The signed frame includes the 5,723-byte public prefix. The cold timing includes population construction in each process.}
+\begin{tabular}{@{}llrrrrr@{}}\toprule
+Asset & Headers & Proof wire (B) & Frame (B) & Attempts & Sign (s) & Verify (s)\\\midrule
+FIRO & 512 & 134,900 & 140,623 & 19 & 6.25 & 1.26\\
+test USDC & 512 & 134,921 & 140,644 & 1 & 1.30 & 1.14\\
+test USDT & 512 & 134,867 & 140,590 & 3 & 1.86 & 1.21\\
+FIRO & $2^{24}$ & 137,458 & 143,181 & 8 & 266.67 & 55.96\\
+test USDC & $2^{24}$ & 137,480 & 143,203 & 10 & 318.90 & 61.61\\
+test USDT & $2^{24}$ & 137,502 & 143,225 & 9 & 306.51 & 56.80\\
+\bottomrule\end{tabular}
+\end{table}
+\begin{table}[H]\centering\small
+\caption{Full-scale v8 proof fields in bytes. The last 48 bytes consist of a 32-byte common challenge and four four-byte lengths. The complete proof body excludes only those 16 length bytes.}
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Asset & Membership & Balance & Signer 1 & Signer 2 & Total wire\\\midrule
+FIRO & 65,909 & 23,493 & 23,999 & 24,009 & 137,458\\
+test USDC & 65,900 & 23,512 & 24,011 & 24,009 & 137,480\\
+test USDT & 65,934 & 23,506 & 24,010 & 24,004 & 137,502\\
+\bottomrule\end{tabular}
+\end{table}
+The $2^{24}$ trials used approximately 6.71 times the 20,480-byte budget. In the FIRO trial the balance response and each device response individually exceeded that entire budget. At full scale, a fresh verifier made one first pass over 134,217,728 columns for each payment. Cold proof generation includes rejection sampling and can vary substantially with the random masks. Table~\ref{tab:hot} reports additional timings to distinguish verifying a populated set from building it. The peak resident size is per measured signing or verification process. It does not sum memory over the independent workers.
+\begin{table}[H]\centering\small
+\caption{Full-scale phase times and peak resident memory.}\label{tab:hot}
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Asset & Draft (s) & Build set (s) & Verify after build (s) & Sign (GiB) & Verify (GiB)\\\midrule
+FIRO & 28.56 & 26.49 & 29.46 & 2.30 & 2.29\\
+test USDC & 25.56 & 27.30 & 34.30 & 2.30 & 2.29\\
+test USDT & 29.43 & 24.75 & 32.04 & 2.30 & 2.29\\
+\bottomrule\end{tabular}
+\end{table}
+All six trials used the same recorded binaries and ran on a Linux workspace with an AMD EPYC 9V74 processor and four population workers. Other work in this shared environment could overlap. Each asset/population row is a single observation.
+The three full-size v8 proofs together occupy 412,440 bytes (402.77 KiB). These v8 proofs authorize three separate transactions, each with its own fee. The earlier v7 proof covers one atomic multi-asset payment. With one trial per asset, the observed retry counts cannot establish an intrinsic timing difference between token types.
+
+\newpage
+\paragraph{Independent full-scale replication.}
+Three GitHub-hosted Linux jobs built the implementation from revision \texttt{a78671d} and generated new notes, proof randomness and payment frames. Each job ran on a separate runner. The hashes and outputs are recorded alongside the local trials~\cite{measurements,ci}.
+\begin{table}[H]\centering\small
+\caption{Three CI replications at $2^{24}$ distinct headers. Times include public population construction.}
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Asset & Proof wire (B) & Frame (B) & Attempts & Sign (s) & Verify (s)\\\midrule
+FIRO & 137,452 & 143,175 & 7 & 342.03 & 79.89\\
+test USDC & 137,475 & 143,198 & 47 & 1,614.73 & 61.83\\
+test USDT & 137,467 & 143,190 & 35 & 1,566.76 & 79.52\\
+\bottomrule\end{tabular}
+\end{table}
+The three records report AMD EPYC 7763 and Intel(R) Xeon(R) 6975P-C processors. The local and CI samples measure the same payment relation and independent runs of the rejection loop.
+
+\section{Security scope and reproduction}
+\paragraph{Interoperability.}
+Versions 6 through 8 reuse the v6 wallet keys, funded note encoding, and nullifier domain. A ledger accepting their spending formats checks one spent-nullifier history. Reopening a v6 note under the new transaction format consequently recovers the same spent tag. The new format binds the public fee amount and asset, one refreshed input and both outputs. Its signatures, challenge domain, and parsing rules are specific to that statement.
+
+\paragraph{Soundness and privacy.}
+The inherited membership argument uses 315 binary witness polynomials. The depth-seven modulus is $4{,}294{,}564{,}873$. The manuscript's sufficient Q1 condition on the implemented projected vector requires $22{,}743{,}204{,}015$. Consequently, a claim of 128-bit concrete security for the combined protocol remains open. A proof must account for the typed note relation, Fiat--Shamir composition, joint rejection, sender unlinkability and malicious signers~\cite{sound,v6}. Passing consensus and negative tests establishes the observed behavior of the research implementation. The token issuer and the miner-claim convention are regtest constructs.
+
+\paragraph{Reproduction.}
+The companion records provide the exact note counts, native and token units, signer slots, binary and frame hashes, transmitted byte counts and timings. The script \texttt{shielded\_scale\_v8\_bench.py} takes an asset and a header count and uses the compiled v6 wallet and v8 transfer tool. The two-node integration uses the sealed transfer frame inside a Firo transaction and additionally measures fees, collateral and duplicate-tag handling under consensus~\cite{measurements,regtest}. One KiB denotes 1,024 bytes and one GiB denotes $2^{30}$ bytes throughout.
+
+\begin{thebibliography}{9}\small\setlength{\itemsep}{2pt}\setlength{\parsep}{0pt}\setlength{\parskip}{0pt}
+\bibitem{reuben} Reuben. \emph{PQ Spark protocol}, rev. 135, and \emph{PQ Spark prover and verifier timings}, December 2026. \href{https://github.com/reubenyap/bloom-lrs/tree/pqspark-tx}{Shared-key reference implementation}.
+\bibitem{sound} Reuben. \emph{PQ Spark: soundness of the multi-input transaction proof}, rev. 185, December 2026.
+\bibitem{v6} SparkPQ. \href{https://github.com/insomp/libsparkpq/tree/0dc33111c459165eb3ac55d0db66b80fc6608d25/docs/shielded-v6}{Version 6 variable-amount payments, parameter audit and full-scale observations}.
+\bibitem{v7} SparkPQ. \href{https://github.com/insomp/libsparkpq/tree/d1c091d0250515d88620185a1bf5482464bc9e28/docs/shielded-v7}{Version 7 shared-fold paper, verification measurements, and release manifests}.
+\bibitem{implementation} SparkPQ. \href{https://github.com/insomp/libsparkpq/tree/a78671dfda83ed3240095f54f41c1c74bfb90585/experiments/native_bloom}{One-input proof implementation and native controls}, revision \texttt{a78671d}.
+\bibitem{measurements} SparkPQ. \href{https://github.com/insomp/libsparkpq/tree/research/packed-joint-threshold/docs/shielded-v8}{Version 8 single-asset scale trials and reproduction commands}.
+\bibitem{ci} SparkPQ. \href{https://github.com/insomp/libsparkpq/actions/runs/48063226993}{CI replications}, run \texttt{48063226993}.
+\bibitem{regtest} FiroPQ. \href{https://github.com/insomp/firopq/blob/81bffecac4d8e6443deb8e4da69315d39c49cc58/docs/shielded-v8/one-input-regtest.json}{Two-validator funded variable-fee experiment}, revision \texttt{81bffec}.
+\end{thebibliography}
+\end{document}

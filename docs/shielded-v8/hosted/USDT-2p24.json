@@ -1,0 +1,107 @@
+{
+  "suite": "S1T8",
+  "asset": "test USDT",
+  "asset_id": 2,
+  "decimals": 6,
+  "input_notes": 1,
+  "output_notes": 2,
+  "inputs_atoms": [
+    7000013
+  ],
+  "outputs_atoms": [
+    6123456,
+    876210
+  ],
+  "fee_asset_id": 2,
+  "fee_atoms": 347,
+  "signer_slots": [
+    1,
+    2
+  ],
+  "headers": 16777216,
+  "wallet_issued_notes": 1,
+  "derived_headers": 16777215,
+  "pair_columns": 134217728,
+  "population_workers": 4,
+  "target_bytes": 20480,
+  "field_bytes": {
+    "membership": 65904,
+    "common_challenge": 32,
+    "value": 23492,
+    "device_0": 24010,
+    "device_1": 24013
+  },
+  "proof_body_bytes": 137451,
+  "proof_length_prefix_bytes": 16,
+  "serialized_proof_bytes": 137467,
+  "public_prefix_bytes": 5723,
+  "frame_bytes": 143190,
+  "serialized_proof_over_target_bytes": 116987,
+  "metrics": {
+    "draft": {
+      "elapsed_s": 35.58010526700002,
+      "peak_rss_kib": 799036,
+      "cpu_user_s": 124.754538,
+      "cpu_sys_s": 0.37162599999999996
+    },
+    "sign": {
+      "elapsed_s": 1566.7574439249997,
+      "peak_rss_kib": 2419016,
+      "cpu_user_s": 5960.676864,
+      "cpu_sys_s": 40.067994
+    },
+    "verify": {
+      "elapsed_s": 79.52143125200018,
+      "peak_rss_kib": 2409888,
+      "cpu_user_s": 292.575727,
+      "cpu_sys_s": 1.517795
+    }
+  },
+  "sign_output": {
+    "frame_bytes": 143190,
+    "proof_body_bytes": 137451,
+    "membership_body_bytes": 65904,
+    "value_body_bytes": 23492,
+    "approval_body_bytes": 48023,
+    "joint_attempts": 35,
+    "joint_ms": 1531200.0,
+    "first_passes": 35,
+    "first_columns": 4697620480
+  },
+  "verify_output": {
+    "population_ms": 35533,
+    "verify_ms": 43975.3,
+    "first_passes": 1,
+    "first_columns": 134217728
+  },
+  "fresh_process_verified": true,
+  "recovered_outputs": [
+    {
+      "address_index": 7,
+      "asset": 2,
+      "amount": 6123456
+    },
+    {
+      "address_index": 0,
+      "asset": 2,
+      "amount": 876210
+    }
+  ],
+  "funded_note_sha256": "f34a957ff2615c728baeca1b868b83bb94a824057fad763561c33f89f9209c38",
+  "frame_sha256": "9def5d88ef6817c7daf737178e1ccd39c22c01118598d68a8d0e72f8c7982873",
+  "binary_sha256": {
+    "sparkpq_shielded_wallet_v6_tool": "3ea3bd9371c7026969aa09e895ec11275b7125559f0fa2420db1634b8eec2c7e",
+    "sparkpq_shielded_transfer_v8_tool": "37fe75876da2628b40f510d3d0a49ac24a225e598f984392e85b2c0c22ba22eb"
+  },
+  "machine": {
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "kernel": "7.0.0-1020-azure",
+    "arch": "x86_64",
+    "cpu_affinity": [
+      0,
+      1,
+      2,
+      3
+    ]
+  }
+}

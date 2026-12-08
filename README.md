@@ -1,10 +1,12 @@
 # libsparkpq — Spark PQ protocol research
 
+[One-input two-signer payments with fees in FIRO, test USDC or test USDT](docs/shielded-v8/README.md)
+
 [Shared-fold two-signer payment and full proof benchmarks](docs/shielded-v7/README.md)
 
 [Variable-amount FIRO, test USDC and test USDT payments with two of three signers](docs/shielded-v6/README.md)
 
-[Research paper and consolidated experiments](docs/shielded-v6/paper.pdf)
+[Research paper comparing the v6, v7 and v8 payment experiments](docs/shielded-v8/paper.pdf)
 
 [Previous three-asset suite and two-signer benchmark](docs/shielded-three-assets/README.md)
 
