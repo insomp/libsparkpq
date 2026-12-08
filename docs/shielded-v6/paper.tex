@@ -6,7 +6,7 @@
 \usepackage{xcolor}
 \definecolor{linkblue}{HTML}{203C56}
 \usepackage[colorlinks=true,linkcolor=linkblue,citecolor=linkblue,urlcolor=linkblue,bookmarksnumbered=true]{hyperref}
-\hypersetup{pdftitle={Shielded Multi-Asset Payments with Two-of-Three Authorization in SparkPQ},pdfauthor={Firo research discussion draft},pdfsubject={Experimental protocol, consensus validation and benchmarks}}
+\hypersetup{pdftitle={Variable-Amount Shielded Payments in SparkPQ: Two-of-Three Authorization across Three Assets},pdfauthor={Firo research discussion draft},pdfsubject={Experimental protocol, consensus validation and benchmarks}}
 \setcounter{tocdepth}{1}
 \raggedbottom
 \setlength{\emergencystretch}{1em}
@@ -16,21 +16,80 @@
 \setlength{\textfloatsep}{14pt plus 3pt minus 3pt}
 \begin{document}
 \begin{center}
-{\LARGE Shielded Multi-Asset Payments with\\[4pt] Two-of-Three Authorization in SparkPQ\par}
+{\LARGE Variable-Amount Shielded Payments in SparkPQ\\[4pt] {\Large Two-of-Three Authorization across Three Assets}\par}
 \vspace{0.7em}
 {\large Research discussion draft prepared for Poramin Insom}\par
 \vspace{0.35em}
 8 December 2026 \quad $\cdot$ \quad Version 6 study
 \end{center}
 \begin{abstract}
-Two independent signer processes authorized shielded transfers of FIRO, test USDC and test USDT to offline recipients on Firo regtest. At $2^{24}$ distinct note headers, version 6 produced a median proof of 282,288 bytes in three trials, exceeding the 20\,KiB target by 261,808 bytes. The median serialized payment frame was 293,536 bytes. Each transfer used three wallet-issued inputs and 16,777,213 synthetic cover headers. In three independent two-node runs, AB paid an offline recipient, AC generated a fresh valid proof for the spent inputs and was rejected by both validators, and BC spent the recipient's notes back to the original address. The native fee and both token balances were enforced independently. Each payment carries three membership proofs and one joint balance and authorization transcript. Version 6 uses diversified addresses, a separate nullifier key, and two-row asset commitments. Its predecessor measured 270,112 proof bytes for the same three-asset transaction shape. We report the component and full-transaction benchmarks, compare the two suites with Reuben's single-asset manuscripts, and identify a sufficient soundness bound that the implemented modulus fails.
+We implement shielded payments in user-selected amounts for native regtest FIRO, test USDC and test USDT. The public funding transaction accepts amounts down to one atomic unit. Later payments commit to each note's asset and amount and prove a separate integer balance for each asset. Two independent signers paid an offline recipient 1.22456789 FIRO, 123.456788 test USDC and 7.000013 test USDT, with one test USDC atom of change. Two validators confirmed that payment and rejected a fresh spend of the same inputs by a different signer pair. For the same amounts at $2^{24}$ distinct headers, one independently verified run produced a 282,285-byte proof and a 293,533-byte payment frame. The proof exceeded the 20\,KiB target by 261,805 bytes. Three headers came from wallet-issued notes and the remainder were synthetic. We report separate regtest and scale results, the historical benchmark series, and the outstanding cryptographic assumptions.
 \end{abstract}
-\tableofcontents
+\section{Payments in user-selected amounts}
+\label{sec:variable-study}
+A sender who owes 123.456788 test USDC should be able to pay that amount and recover one atom of change from a 123.456789 input. A rule requiring all notes to have one face value would prevent this split. Lelantus removed prescribed denominations in Firo's earlier privacy system~\cite{lelantusdenom}. Spark later introduced noninteractive receiving addresses and delegated viewing~\cite{spark}. Our experiment asks whether a shielded payment with lattice-based membership proofs can preserve this amount flexibility across three assets and two signers.
 
-\section{Research questions and measurement conventions}
+\paragraph{Funding and privacy.}
+The public funding transaction declares one positive integer per asset. The node verifies each amount and asset identifier against both rows of the corresponding note commitment. Native FIRO is backed by an identified regtest UTXO. The two test-token supplies are established once at bootstrap. Later transfers carry encrypted notes and a public FIRO fee. A recipient can decrypt the asset and amount with the appropriate viewing key. Public funding amounts, the fee and the small number of real notes can narrow an observer's possible interpretations of a payment. Our measurements establish functional behavior on regtest. A formal privacy analysis for the complete construction remains open.
+
+\subsection{Integer balances and signer authorization}
+A FIRO atom is $10^{-8}$ FIRO. A test-token atom is $10^{-6}$ of its respective token. Each note commits to a single asset $a$ and an unsigned 64-bit amount $v$. Any bit pattern from zero through $2^{64}-1$ represents an ordinary note amount. Funding additionally requires positive values, and FIRO funding is bounded by the available collateral after the bootstrap fee. No exchange rate or conversion enters verification.
+
+Let $I_a$ and $O_a$ index the input and output notes carrying asset $a$. For a fee of $f$ native atoms, the verifier checks the three integer identities
+\begin{equation}
+  \sum_{i\in I_a}v_i-\sum_{j\in O_a}v'_j
+  =\begin{cases}f & a=\mathrm{FIRO},\\[1pt]0 & a=\mathrm{test\ USDC}\ \text{or}\ a=\mathrm{test\ USDT}.\end{cases}
+  \label{eq:variable-conservation}
+\end{equation}
+The amount is decomposed into eight base-256 digits. The proof bounds the carry between adjacent digits and requires the terminal carry to be zero. A one-hot asset selector activates the corresponding amount lane. The membership proof links that value opening to the selected funded note. Two independently keyed signer processes review the same intent and contribute to one serialized payment proof. The frame contains three membership proofs, the value proof and the device responses. Each note has a packed nullifier derived from the wallet's separate secret nullifier key and a public hash of its coin data. All eligible signer pairs therefore generate the same spent identifier for the same note.
+
+\subsection{Worked payment and offline test}
+The recipient published two diversified addresses and went offline. Three public funding records, one per asset, established the input amounts in Table~\ref{tab:variable-accounting}. The signers A and B sent the payment, and the recipient subsequently recovered all three outputs from the encrypted records. The fourth output returned a single test USDC atom to the sender.
+\begin{table}[htbp]
+\centering\small
+\caption{First confirmed payment, in units of the indicated asset. Each row balances separately.}
+\label{tab:variable-accounting}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Asset & Funded & Recipient & Sender change & Fee\\
+\midrule
+FIRO & 1.23456789 & 1.22456789 & 0 & 0.01000000\\
+Test USDC & 123.456789 & 123.456788 & 0.000001 & 0\\
+Test USDT & 7.000013 & 7.000013 & 0 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Signers A and C constructed a new proof spending the same three inputs against the updated pool root. Both validators rejected its duplicate nullifiers. Signers B and C then spent the recipient's three new notes back to the original wallet, including two test USDC outputs of 0.000001 and 123.456787. The final FIRO reserve was 1.21456789 after two transfer fees. Both nodes independently disconnected and restored the return block, recovering the same eleven notes and six spent tags. The confirmed A/B and B/C transactions occupied 290,072 and 300,015 bytes. A two-node negative control also rejected a signed funding transaction declaring a token supply that differed from its note by one atom~\cite{variablehost}.
+
+\subsection{Full-scale proof and the 20 KiB budget}
+We repeated the first payment with the same quantities in an independently verified proof over $2^{24}=16{,}777{,}216$ distinct headers. Three came from wallet-issued notes and 16,777,213 were deterministic synthetic headers. The full-scale run tests the proof against a large membership set; the two-validator test above establishes actual funding on a smaller regtest chain. The on-chain carrier is bounded at 63 historical notes.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Measured full-scale payment with arbitrary amounts. One run, with fresh wallet notes and an independent verifier process.}
+\label{tab:variable-budget}
+\begin{tabular}{@{}lr@{\qquad}lr@{}}
+\toprule
+Serialized component & Bytes & Other measurement & Value\\
+\midrule
+Three membership proofs & 198,603 & Draft wall time & 29.94 s\\
+Typed value proof & 35,630 & Signing wall time & 147.67 s\\
+Two signer responses & 48,020 & Verification wall time & 114.71 s\\
+Shared challenge & 32 & &\\
+\midrule
+Complete proof & 282,285 & Target & 20,480 B\\
+Complete payment frame & 293,533 & Proof over target & 261,805 B\\
+\bottomrule
+\end{tabular}
+\end{table}
+One full-scale sample does not establish a performance distribution. An earlier three-trial cohort using the original public funding quantities measured a median proof of 282,288 bytes. The difference of three bytes is within observed serialization variation and cannot be attributed to the choice of amounts. In the new run the three membership proofs alone exceeded the complete target; changing the funding denomination rule therefore leaves a substantial proof-size problem~\cite{variablebench}. The security analysis and parameter limitations later in this paper also apply to the variable-amount protocol.
+
+
+\section{Historical experiments and measurement conventions}
 Lelantus Spark uses reusable receiving addresses for private payments. Spats extends the confidential-assets setting. BLOOM gives a lattice-based proof of knowledge of a hidden member in a public set~\cite{spark,spats,bloom}. Reuben's PQ Spark manuscripts combine one-out-of-many membership, nullifiers and amount balance in a proposed post-quantum payment protocol~\cite{spec,sound,timing}. Here we examine what changes when three distinct assets circulate and a policy requires the participation of any two of three separately held signing keys.
 
-The study asks whether funded outputs remain spendable after an offline receipt, whether switching the signer pair preserves double-spend detection, and whether the resulting proof fits 20\,KiB at $2^{24}$ headers. In the shielded test, the two tokens are regtest assets named USDC and USDT. They have fixed test supplies and six decimal places. Native FIRO has eight decimal places and pays the public miner fee.
+The study asks whether funded outputs remain spendable after an offline receipt, whether switching the signer pair preserves double-spend detection, and whether the resulting proof fits 20\,KiB at $2^{24}$ headers. In the shielded test, the two tokens are regtest assets named USDC and USDT. The asset identifiers are fixed and each token uses six decimal places. A single public bootstrap establishes both token supplies and locks native collateral. The original funded experiments prescribed all three amounts. Native FIRO has eight decimal places and pays the public miner fee.
 
 A \emph{proof body} counts cryptographic proof fields. A \emph{payment frame} adds the public statement fields, tags, encrypted outputs and framing carried by the wallet format. A \emph{Firo transaction} also includes the carrier transition and Firo serialization. Where an earlier experiment counts a signature, estimate, disclosed attachment or complete spend package, the corresponding table names that object. A KiB is 1,024 bytes. For the funded three-asset experiments the target applies to the proof body. The earlier single-signer experiment counted its public tag with the proof. A header is a single note entry. Expanding a header into several signer-role columns increases the proof matrix dimension without increasing the number of notes.
 
@@ -44,7 +103,7 @@ The early experiments change both the relation and the number of inputs. We give
 \toprule
 Experiment & Object measured & Bytes\\
 \midrule
-Funded scale test, v6 & Proof, $2^{24}$ distinct headers & 282,288\\
+Original funding, v6 & Median proof, $2^{24}$ distinct headers & 282,288\\
  & Excess over 20,480-byte target & 261,808\\
  & Payment frame, median & 293,536\\
 Funded consensus, v6 & AB proof, first two-node run & 271,412\\
@@ -183,7 +242,7 @@ The two signing processes run on one host with separate key directories. The exp
 
 \section{Version 5 offline delivery and consensus tests}
 \label{sec:node}
-The one-time bootstrap spends output zero of the height-four coinbase and locks 1.00 FIRO. It issues 100 test USDC and 80 test USDT to Alice and pays a separate 0.01 FIRO bootstrap fee. These initial amounts are public. Neither recipient needs to be online when a payer creates a note. Alice first recovers the three bootstrap notes. Signers A and B authorize a payment to Bob of 0.99 FIRO, 60 USDC and 80 USDT, with 40 USDC in change to Alice's original address. Its 0.01 FIRO fee reduces the reserve to 0.99 FIRO~\cite{fironode}.
+In the version 5 experiment the one-time bootstrap spends output zero of the height-four coinbase and locks 1.00 FIRO. It issues 100 test USDC and 80 test USDT to Alice and pays a separate 0.01 FIRO bootstrap fee. These initial amounts are public. Neither recipient needs to be online when a payer creates a note. Alice first recovers the three bootstrap notes. Signers A and B authorize a payment to Bob of 0.99 FIRO, 60 USDC and 80 USDT, with 40 USDC in change to Alice's original address. Its 0.01 FIRO fee reduces the reserve to 0.99 FIRO~\cite{fironode}.
 
 After confirmation, A and C independently authorize a new candidate spending Alice's original three notes. They use the live carrier outpoint and the updated root, and compute a fresh proof. The public proof verifies. Its three nullifiers equal those of AB, and both nodes reject the transaction with \texttt{pq-asset-duplicate-tag}. Bob subsequently scans his three incoming notes. B and C spend them to Alice's original address, creating four notes with 0.98 FIRO, 30 USDC, another 30 USDC and 80 USDT. After the second fee, the nodes agree on a reserve of 0.98 FIRO, 11 historical notes and six spent tags~\cite{fironode,ci}.
 
@@ -338,7 +397,7 @@ For the private asset $a$ and unsigned 64-bit amount $v$, define three binary am
 \[
  C_u=\sum_{t=0}^2G_{u,t}b_t + L_u\ell+\sum_{j=0}^{15} H_{u,j}r_j \pmod p .
 \]
-The row-specific generator domains are independent. Both rows use the same $r$ as $P$. The label remains bound even for a zero-valued note. The balance prover checks all fourteen rows for the three refreshed input and four output commitments, plus bitness, one-hot labels, inactive lanes and three integer conservation equations. Only the FIRO equation includes the miner fee. At public issuance the suite derives $r$ from the chain, asset and public encapsulation, so the node can check the prescribed funded value. The bootstrap records therefore expose the receiving address image to an observer who knows the funded asset, and ordinary-output sender-unlinkability assumptions apply only after this public issuance~\cite{v6impl}.
+The row-specific generator domains are independent. Both rows use the same $r$ as $P$. The label remains bound even for a zero-valued note. The balance prover checks all fourteen rows for the three refreshed input and four output commitments, plus bitness, one-hot labels, inactive lanes and three integer conservation equations. Only the FIRO equation includes the miner fee. At public issuance the suite derives $r$ from the chain, asset and public encapsulation, so the node can recompute the commitment from the public funded value. The bootstrap records therefore expose the receiving address image to an observer who knows the funded asset, and ordinary-output sender-unlinkability assumptions apply only after this public issuance~\cite{v6impl}.
 
 \paragraph{What the sender can compute.}
 The public coin $(P,C_0,C_1)$ determines eight $R_p$ elements $h_j$. The nullifier is computed coefficientwise as
@@ -364,11 +423,11 @@ Each public membership column consists of sixteen ring elements of 64 coefficien
 At recursion depth seven the version 6 membership prover has 323 Ajtai polynomials and a projected vector length of 20,673. Applying the manuscript's sufficient conditions with the implemented response bounds gives a Q1 minimum of 22,743,204,015 and a Q2 minimum of 723,851,528. The implemented composite modulus of 4,294,564,873 meets Q2 and falls below Q1. The code also retains separate Gaussian rejection steps and lacks the manuscript's dedicated sign bound. Any 128-bit security claim would require an extraction analysis covering this instance, a joint transcript argument and malicious-signer privacy analysis. Functional tests of the wallet, proof and ledger answer different questions~\cite{sound,params,v6impl}.
 
 \subsection{Offline receipt, return payment and duplicate rejection}
-The two signing processes used separate private key files on one host. Their coordinator collected their responses to a common challenge alongside the value proof. Two independent regtest validators accepted AB's payment after Alice's three version 6 notes were funded. Bob recovered 0.99 FIRO, 60 test USDC and 80 test USDT while Alice recovered 40 test USDC as change. AC then signed a fresh transfer at the updated root using the original inputs. Its three nullifiers matched AB's with a different signer pair, fresh output notes and a new authorization. Public proof verification succeeded and both nodes rejected the repeated nullifiers. BC spent Bob's received notes back to the original address. Each successful transfer paid 0.01 FIRO in fees~\cite{v6node}.
+The first three version 6 runs used a one-time public bootstrap prescribing 1.00 FIRO, 100 test USDC and 80 test USDT. The two signing processes used separate private key files on one host. Their coordinator collected their responses to a common challenge alongside the value proof. Two independent regtest validators accepted AB's payment after Alice's three version 6 notes were funded. Bob recovered 0.99 FIRO, 60 test USDC and 80 test USDT while Alice recovered 40 test USDC as change. AC then signed a fresh transfer at the updated root using the original inputs. Its three nullifiers matched AB's with a different signer pair, fresh output notes and a new authorization. Public proof verification succeeded and both nodes rejected the repeated nullifiers. BC spent Bob's received notes back to the original address. Each successful transfer paid 0.01 FIRO in fees~\cite{v6node}.
 
 \begin{table}[htbp]
 \centering\small
-\caption{Three version 6 runs, each with two validators. Run 3 used the issued-index wallet. Bytes are exact for each attempt. Proving and verification times are standalone prover and verifier wall times on the harness host. The AC row is a valid proof for inputs already spent.}
+\caption{Three original version 6 runs with the prescribed initial amounts, each using two validators. Run 3 used the issued-index wallet. Bytes are exact for each attempt. Proving and verification times are standalone prover and verifier wall times on the harness host. The AC row is a valid proof for inputs already spent.}
 \label{tab:v6-node}
 \begin{tabular}{@{}llrrrrr@{}}
 \toprule
@@ -388,6 +447,17 @@ Run/pair & Disposition & Proof (B) & Frame (B) & Firo tx (B) & Prove (s) & Verif
 \end{table}
 
 Both validators rejected an altered second commitment row during issuance, an inflated token output, a changed FIRO fee and a one-atom discrepancy in the native reserve. A version 6 transaction referencing a funded version 5 outpoint failed, as did a version 5 transaction type carrying a version 6 marker. Two independently randomized repeats reproduced both payments and the duplicate rejection. Both validators also rejected a transparent spend of the carrier in the repeats. In the third run, incoming and full-view snapshots containing only index 0 refused a confirmed receipt at child 7. After the wallet issued index 7, refreshed exports recovered that receipt. Each run disconnected and restored the return block on both validators. The final state held 11 historical notes, six spent nullifiers and 0.98 FIRO of collateral. A separate reindex of 504 blocks created by the previous binaries reproduced the version 5 state with 11 notes, six spent tags and its original reserve. The version 6 state remained empty on that historical chain~\cite{v6node}.
+
+\subsection{Funding amounts chosen by the issuer}
+\label{sec:denominations}
+The original bootstrap enforced its three published amounts in consensus. The version 6 extension lets the issuer choose three positive integers $(v_F,v_C,v_T)$ in atomic units for FIRO, test USDC and test USDT, in that order. The two token supplies can each range from one atom through $2^{64}-1$ atoms. Native FIRO additionally obeys the chain's money-range bound. If $U$ is the value of the designated mature height-five coinbase output and $f_0=1{,}000{,}000$ FIRO atoms, consensus requires $v_F\le U-f_0$. The new carrier locks $v_F$, the bootstrap pays $f_0$, and the funding script receives any positive change $U-f_0-v_F$. Spending that outpoint once fixes both token supplies for the pool.
+
+The issuer encodes the three quantities as little-endian 64-bit words in version 3 of the public mint payload. For each asset in order, every validator reconstructs the public issuance blinder and checks both rows of the resulting note commitment. A one-atom difference therefore changes the mint statement. Historical version 6 mints retain their version 2 decoding and prescribed amounts. Version 6 spending continues to use the same 48-byte nullifier, two-row commitment, and three-asset balance proof. Amounts in ordinary notes and payments retain their integer precision.
+
+\paragraph{Boundary and compatibility controls.}
+A fresh regtest daemon accepted a height-five funding output of 40 FIRO, locked 39.99 FIRO and paid the 0.01 FIRO fee, leaving zero transparent change. A second full run left precisely one native atom of transparent change and returned it to the original funding script. The two token balances in the zero-change mint were $2^{64}-1$ and $2^{64}-2$ atoms. A native reserve exceeding the available collateral by one atom failed. So did a wrong amount paired with an otherwise valid note and a token amount of $2^{64}$. The RPC rejected zero, negative, fractional and exponent-form amounts. A separate native-node restart test used one native atom, $2^{64}-1$ test USDC atoms and one test USDT atom. After an orderly restart, the node recovered the same chain tip, shielded pool and native wallet ownership. Both controls exercised public funding. Two further two-validator compatibility runs exercised the historical version 5 and version 6 pools. Each accepted the AB payment and BC return, rejected AC's retry and restored the original 0.98 FIRO final reserve after a reorganization.
+\par All 25 native library tests passed on the variable-funding revision, including a full-width test-token split. These automated regression results and both change-boundary records accompany the paper.
+
 
 \subsection{Population and measurement method}
 The large experiment constructs $2^{24}=16{,}777{,}216$ distinct eligible headers in the native library. Three are issued through the wallet and the remaining $16{,}777{,}213$ are synthetic. For each synthetic header the generator chooses disjoint parts of valid binary ownership and commitment openings from the index bytes. It computes the resulting public keys and both commitment rows, then hashes the canonical coin using the suite's SHAKE256 rejection sampler. Eight role bands expand the ledger to $2^{27}$ columns. A dense representation would require 256\,GiB. The measured fold reuses the linear structure of the synthetic fields, streams the 512 hash coefficients per coin and materializes a 2\,GiB first-fold table. Thus the experiment measures one specific representation of a structured population. The node tests above measure actual funded notes on two regtest validators~\cite{v6impl,v6node}.
@@ -424,7 +494,9 @@ One additional transfer used the final wallet revision under the same $2^{24}$-h
 
 
 \section{Conclusions and research priorities}
-The three funded version 6 regtests establish that two out of three independently keyed signers can authorize an offline three-asset payment. Changing the signing pair preserved each nullifier, enabling two validators to reject a newly authorized repeat spend. In the separate structured population of $2^{24}$ headers, the median proof exceeded the 20,480-byte target by 261,808 bytes. Its difference from the version 5 median was 12,176 bytes larger.
+At native and token atomic precision, the two validators accepted each balanced transfer and detected the conflicting spend across signer pairs. The variable-amount proof occupied 282,285 bytes at $2^{24}$ headers. Public issuance, the single authorized funding outpoint and the three-input, four-output transaction shape bound what the present experiment demonstrates. General deposits, withdrawals and an expandable on-chain pool require further work.
+
+The three original funded version 6 regtests establish that two out of three independently keyed signers can authorize an offline three-asset payment. Changing the signing pair preserved each nullifier, enabling two validators to reject a newly authorized repeat spend. In the separate structured population of $2^{24}$ headers, the median proof exceeded the 20,480-byte target by 261,808 bytes. Its difference from the version 5 median was 12,176 bytes larger.
 
 Version 6 trial 3, the trial with the median proof size, contained 198,622 bytes of membership and 48,023 bytes of device responses. Removing all three membership bodies would leave 83,666 bytes. Removing both device responses would leave 234,265 bytes. These accounting bounds show why either modification alone leaves this format above target. A joint membership fold across inputs and a compact distributed authorization are candidates to measure under a common security analysis.
 
@@ -512,6 +584,9 @@ A separate two-node Firo v0.14.12.1 regtest issued one million units each of two
 \bibitem{v6impl} \texttt{libsparkpq}. \emph{Diversified two-of-three shielded FIRO, test USDC and test USDT suite}. The \href{https://github.com/insomp/libsparkpq/tree/d93967372d428f95a518c41f10cc707726cda0c3/experiments/native_bloom}{version 6 implementation} is pinned at revision \texttt{d939673}. Benchmark records accompanying this paper are in \path{docs/shielded-v6}. Standalone proof control in \path{value-control.json}.
 \bibitem{v6node} \texttt{firopq}. \emph{Version 6 Firo consensus and two-validator three-asset regtest}. The \href{https://github.com/insomp/firopq/tree/fdab786a2a2aa6c00ef9fcf2c857a58562a29514/docs/shielded-v6}{two-node tests and results} are pinned at revision \texttt{fdab786}. The archived records include \path{regtest.json}, \path{repeat.json} and \path{docs/shielded-v6/legacy-reindex.json}. The \href{https://github.com/insomp/firopq/blob/d62ab8b5f9c4b2cf3620e31f87e0b0048fa9f4c9/docs/shielded-v6/issued-address-regtest.json}{issued-index wallet repeat} is pinned at revision \texttt{d62ab8b}.
 \bibitem{walletpolicy} \texttt{libsparkpq}. \emph{Issued-index validation for the diversified version 6 wallet}. \href{https://github.com/insomp/libsparkpq/tree/00fca205e534bafa2fc96429fac014c0724c6ef0/experiments/native_bloom}{Wallet source and tests}, revision \texttt{00fca20}. The companion records the sparse-index controls and the complete native test suite.
+\bibitem{lelantusdenom} Firo. \href{https://firo.org/about/research/}{Lelantus: private transactions with hidden origins and amounts based on DDH}. Research overview.
+\bibitem{variablehost} FiroPQ research implementation. \href{https://github.com/insomp/firopq/blob/5d52c63a0ce19bbb60f0dda7e9f3bd90f931fb1a/docs/shielded-v6/variable-funding-regtest.json}{Variable-amount two-node transaction and rejection records}. Source and measurements, December 2026.
+\bibitem{variablebench} SparkPQ research implementation. \href{https://github.com/insomp/libsparkpq/blob/632e4c7ab6373b5c381759de28bf981cc243b757/docs/shielded-v6/scale-trials/variable-funding-2p24.json}{Full-scale variable-amount measurement}. \href{https://github.com/insomp/libsparkpq/commit/ef8049057a91af243dcd6a16ee65d738edea8fdd}{Wallet source revision}.
 \end{thebibliography}
 \endgroup
 

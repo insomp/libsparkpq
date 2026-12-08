@@ -35,6 +35,26 @@ One additional fresh-process transfer exercised the wallet update that records i
 
 The wallet executable SHA-256 was `b1b69d2cc0f750d8a4e6d66510c2f1d5e03021dcbd0dfbfa64db510ef7a8ad66` and the transfer executable SHA-256 was `429c4e43a3ce47627b8b25464cb33d7f556f5bdd47dd7bf39a5fefd1ec019f30`.
 
+## Variable-denomination transfer
+
+An additional independent trial issued 1.23456789 native FIRO, 123.456789 test USDC and 7.000013 test USDT. The two-signer payment paid a 0.01 FIRO fee. The recipient recovered 1.22456789 FIRO and 7.000013 test USDT at its initial address and 123.456788 test USDC at diversified address 7. The sender recovered 0.000001 test USDC in change. The harness checked the recovered encrypted notes against the exact records in the signed frame.
+
+For each input, the public issuance verifier accepted its declared asset and quantity against both commitment rows and rejected the same note with its quantity incremented by one atom. Three wallet-issued notes and 16,777,213 deterministic headers formed the scale population. The separate two-node regtest exercises this amount vector in chain state.
+
+| Population | Proof body (B) | Shielded frame (B) | Proof excess over 20 KiB (B) | Cold sign (s) | Cold verify (s) | Prepared verify (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16,777,216 | 282,285 | 293,533 | 261,805 | 147.669 | 114.705 | 89.538 |
+
+A fresh public process rebuilt and authenticated all the headers, then verified the frame. The peak RSS was 2,397,652 KiB for signing and 2,399,988 KiB for verification. Both the prepared and cold verification timings include first-fold hash-to-field work. The cold measurement also includes construction of the population. This single observation has its own sample count. The historical three-trial series above retains its original issuance amounts and measurements. The measured wallet and transfer tools used [library source ef80490](https://github.com/insomp/libsparkpq/tree/ef8049057a91af243dcd6a16ee65d738edea8fdd). The raw records provide the full per-field byte breakdown, SHA-256 of the signed frame, binary fingerprints, exact recovered amounts and issuance rejection outcomes. [Full-scale record](scale-trials/variable-funding-2p24.json) · [512-header smoke check](scale-trials/variable-funding-512.json)
+
+To reproduce this point, run the harness with the updated wallet and transfer tools.
+
+```sh
+python3 experiments/native_bloom/shielded_scale_v6_bench.py --bin-dir "$BIN" --population 16777216 \
+  --funding-atoms 123456789 123456789 7000013 --native-fee-atoms 1000000 \
+  --usdc-change-atoms 1 --result variable-funding-2p24.json
+```
+
 ## Reproducing a trial
 
 Build the v6 wallet, transfer and scale-test targets following the [research workflow](../../.github/workflows/funded-threshold.yml). Set `BIN` to the directory containing these executables and run from the library repository root.

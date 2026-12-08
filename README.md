@@ -1,12 +1,14 @@
 # libsparkpq — Spark PQ protocol research
 
-[Diversified two-of-three payments with separate nullifier keys, two-row commitments and three assets](docs/shielded-v6/README.md)
+[Variable-amount FIRO, test USDC and test USDT payments with two of three signers](docs/shielded-v6/README.md)
+
+[Research paper and consolidated experiments](docs/shielded-v6/paper.pdf)
 
 [Previous three-asset suite and two-signer benchmark](docs/shielded-three-assets/README.md)
 
 [Packed Module-LWR tags, two-device joint proof and measured spend sizes](docs/packed-joint/README.md)
 
-The optional native BLOOM build includes a funded, fixed-denomination two-of-three payment experiment. Two senders can pay one reusable offline address. Different pairs can approve different receipts, and an alternate pair spending the same receipt produces the same public tag. The default C++20 library builds a separate research scaffold without an active signer. The experimental suite is for research and isolated regtest use.
+The current shielded suite supports user-chosen funding and transfer amounts for each of the three assets. The earlier threshold-funded experiment used fixed denominations. Two senders can pay one reusable offline address. Different pairs can approve different receipts, and an alternate pair spending the same receipt produces the same public tag. The default C++20 library builds a separate research scaffold without an active signer. The experimental suite is for research and isolated regtest use.
 
 [Funded benchmark and scope](docs/threshold-funded/local-results.md) · [IEEE-format discussion paper](docs/threshold-funded/funded-threshold.pdf) · [Two-node Firo experiment and manual RPCs](https://github.com/insomp/firopq/blob/research/joint-assets-threshold/docs/PRIVATE_THRESHOLD_REGTEST.md)
 
