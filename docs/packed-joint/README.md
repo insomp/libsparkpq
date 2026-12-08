@@ -2,6 +2,8 @@
 
 This research suite redeems a fixed-denomination note using any two of three independently keyed signers. A tracking wallet can scan a reusable address and open incoming notes. Each device checks an operator-approved context, derives its own diversified authorization key, and retains its signing secret in a separate process. Both approved roles must belong to the same hidden funded note.
 
+At **2²⁴ distinct headers**, the optimized JFS2 proof measured **103,025 bytes**, down from 108,081 bytes. It exceeded the 20 KiB target by 82,545 bytes. Two headers were backed by funded notes.
+
 The second proof format, JFS2, specializes the fixed public amount and uses a shorter, canonically rounded membership witness. The verifier can read either proof version. A coin has one spent tag across both formats. [Paper-guided optimization and matched benchmarks](paper-optimization.md)
 
 The membership statement selects a record and an ordered pair of distinct roles. Its nine rows bind the tracking key, the funded and refreshed commitments, eight public input lanes packed into one row, and both role-key differences. To derive the tag, take eight binary polynomials from the public coin, multiply each by its corresponding linear image of the private tracking preimage, sum the products modulo 65437, then publish the 64 high bytes. The proof constrains the low bytes and their upper bounds, including the last partial bucket. Both pairs spending the same coin derive the same tag.
