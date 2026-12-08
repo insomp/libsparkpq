@@ -32,3 +32,17 @@ The draft's composite-modulus sign argument also needs Q3. The prover commits th
 The draft's rounded tag uses eight independently sampled public ring elements and eight binary nullifier-key polynomials bound in the coin. Its estimator results concern that coin and those proof parameters. The benchmark instead packs eight binary public inputs and derives the tag keys from the tracking witness. Functional equivalence of the optimized rounding bounds preserves the benchmark's tags. It does not give these two constructions the same privacy argument.
 
 From this directory, reproduce the CSV with `python3 range_conditions.py > range-conditions.csv`.
+
+## Which paper parameter to test next
+
+Hold the measured JFS2 width and current response bounds fixed for an initial arithmetic screen. At depth seven the Q1 minimum is 16,951,621,459. Section 1.11 of the specification uses at least one bit of Q1 margin. In this screen that requires q of at least 33,903,242,918.
+
+| Paper coefficient width | q = 65,437 × q₂ | q / present Q1 minimum | Clears one-bit margin |
+| --- | ---: | ---: | --- |
+| 32 bits | 4,294,564,873 | 0.253 | No |
+| 34 bits | 17,161,573,057 | 1.012 | No |
+| 36 bits | 68,325,978,113 | 4.031 | Yes |
+
+The 36-bit modulus is the first listed candidate worth costing at this width. Changing the sign construction or commitment dimensions changes the bounds. Recompute Q1, Q2, Q3 and the binding and hiding estimates for the final membership and device statements. The current backend stores ring coefficients in 32-bit words, so a higher-modulus build also needs exact wide multiplication, reduction, serialization and common prover/verifier test vectors. These are requirements for evaluating the candidate, not evidence of its security.
+
+For proof size, budget the membership relation and the distributed role authorizations together before implementing a new prover. At depth seven the specialized membership response alone is roughly 55,000 bytes and each signer response is roughly 24,000 bytes. The combined budget for a 20 KiB proof is 20,480 bytes. A candidate should specify the actual serialized field sizes for the full funded statement, including threshold authorization. Any new threshold protocol also needs an argument for malicious participants, aborted rounds and privacy of the hidden spending index.
