@@ -6,18 +6,26 @@ The membership statement selects a record and an ordered pair of distinct roles.
 
 The membership prover and two signing processes each commit before computing one shared terminal Fiat–Shamir challenge. The challenge binds the spend intent and the three ordered local prechallenge hashes. Each participant independently derives it. An abort restarts all three with fresh randomness. The wire stores one challenge and three response blocks. The verifier reconstructs all three transcripts and checks the common challenge. Approval keys, fee, exit, authenticated pool root and prevout are included in the intent.
 
-## Initial measurements
+## Measurements
 
-The adjacent directories contain full CSV output, including the fresh AC retry and joint-prover attempt counts. Medians below use the two accepted spends, AB and BC, from one run. The proof includes its shared challenge, three responses and their framing. The spend frame adds 712 bytes for public fields and framing. A Firo transaction also carries host state and UTXO data.
+Two senders paid one offline address in each trial. AB spent the first note. AC then generated a fresh, cryptographically valid spend of that note at a new root with a different destination. The local ledger rejected its repeated tag. After B and C restored the tracking wallet from their backups, BC spent the second note. The regtest carrier and the scale fixtures are measured separately.
 
-| Test | Funded note records | Logical signer-pair columns | Median proof B | Median spend frame B |
-| --- | ---: | ---: | ---: | ---: |
-| Funded protocol profile | 2 | 64 | 104,451 | 105,163 |
-| Periodic size benchmark | 2 | 16,777,216 | 107,564 | 108,276 |
+The proof includes the common challenge, all three responses and their framing. The spend frame adds 712 bytes including the tag, public commitment and authorization keys. A full Firo transaction also carries host state and UTXO data.
 
-The periodic profile repeats 64 columns. Conformance tests compare its output to explicit dense materialization under the same digest. Each ledger note has six genuine ordered role-pair choices. Column count and funded-note count therefore measure different things.
+| Population | Distinct note records or headers | Funded notes | Signer-pair columns | Accepted spends sampled | Median proof B | Median spend frame B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Funded protocol | 2 | 2 | 64 | 6 | 104,448.5 | 105,160.5 |
+| Periodic copy of funded columns | 2 | 2 | 16,777,216 | 6 | 107,554.5 | 108,266.5 |
+| Distinct synthetic cover, depth 6 | 2,097,152 | 2 | 16,777,216 | 2 | 107,547.5 | 108,259.5 |
+| Distinct synthetic cover, depth 7 | **16,777,216** | **2** | **134,217,728** | **2** | **108,081** | **108,793** |
 
-The 20 KiB budget is 20,480 bytes. In the periodic run the median proof exceeded it by 87,084 bytes. One shared challenge saves two 32-byte seeds. With the current response codec the two signer bodies alone require at least 26,432 bytes for their z1 and z2 vectors.
+At 2²⁴ distinct headers the median proof exceeded the 20,480-byte target by **87,601 bytes**. The median complete frame exceeded it by **88,313 bytes**. The membership response was about 59.5 kB and each device contributed about 24.3 kB. In this codec even the minimum z1 and z2 encoding in the two device responses consumes 26,432 bytes. Seed packing or removing framing alone cannot reach the target.
+
+The funded and periodic medians use the three independent trials in trials.csv, each with two accepted spends and a separately verified AC retry. The two distinct populations each used one fresh three-spend trial. Randomized rejection sampling changes both the proof length and the number of attempts. The 64-column periodic optimization and synthetic first-fold optimization make these timings specific to their respective fixtures. In particular, the 2²⁴ distinct headers are publicly distinguishable as two real deposits and 16,777,214 artificial records. This size run provides no network anonymity measurement.
+
+[Three-trial funded and periodic measurements](trials.csv) · [Distinct-header methodology, timings and raw results](distinct-cover.md) · [Depth 7 breakdown, timings and sampling controls](distinct-k7/measurement.md)
+
+The funded/ and periodic-k6/ directories preserve the initial single-trial runs. Their measurements are separate from trials.csv.
 
 ## Reproduction
 
@@ -32,6 +40,10 @@ ctest --test-dir build --output-on-failure
 for k in 0 6; do
   python3 experiments/native_bloom/threshold_bench.py --packed --recursion "$k" \
     --bin build/experiments/native_bloom/sparkpq_packed_threshold_bench --results "results-$k"
+done
+for k in 6 7; do
+  python3 experiments/native_bloom/threshold_bench.py --packed --cover distinct --recursion "$k" \
+    --bin build/experiments/native_bloom/sparkpq_packed_threshold_bench --results "distinct-$k"
 done
 ```
 
