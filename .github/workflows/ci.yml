@@ -7,13 +7,7 @@ jobs:
       ${{ github.repository == 'insomp/libsparkpq' && github.event.repository.private == true &&
       ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    runs-on:
-      - self-hosted
-      - linux
-      - x64
-      - libsparkpq-research-linux
-      - firopq-kvm-primary
-      - research-run-${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_TESTS=ON -DSPARKPQ_BUILD_EXAMPLES=ON
@@ -27,13 +21,7 @@ jobs:
       ${{ github.repository == 'insomp/libsparkpq' && github.event.repository.private == true &&
       ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    runs-on:
-      - self-hosted
-      - linux
-      - x64
-      - libsparkpq-research-linux
-      - firopq-kvm-primary
-      - research-run-${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSPARKPQ_BUILD_TESTS=ON -DSPARKPQ_SANITIZERS=ON
