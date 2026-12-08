@@ -1,0 +1,311 @@
+#include "shielded_wallet.hpp"
+#include "shielded_transfer.hpp"
+#include "shielded_scale.hpp"
+
+#include <openssl/rand.h>
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace {
+namespace fs = std::filesystem;
+namespace nb = sparkpq::native_bloom;
+namespace wallet = nb::wallet;
+namespace transfer = sparkpq::shielded::transfer;
+using nb::Bytes;
+using nb::Seed;
+
+void require(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+Bytes read_file(const fs::path& file) {
+    std::ifstream stream(file, std::ios::binary | std::ios::ate);
+    if (!stream) throw std::runtime_error("cannot read " + file.string());
+    const auto n = stream.tellg();
+    require(n >= 0 && n <= 4*1024*1024, "file size out of range");
+    stream.seekg(0);
+    Bytes bytes(static_cast<size_t>(n));
+    if (n) stream.read(reinterpret_cast<char*>(bytes.data()), n);
+    require(stream.good(), "incomplete file");
+    return bytes;
+}
+
+void create_file(const fs::path& file, const Bytes& bytes) {
+    const int fd = ::open(file.c_str(), O_WRONLY|O_EXCL|O_CREAT|O_CLOEXEC|O_NOFOLLOW, 0600);
+    if (fd < 0) throw std::runtime_error("new file required: " + file.string());
+    size_t count = 0;
+    while (count < bytes.size()) {
+        const auto n = ::write(fd, bytes.data()+count, bytes.size()-count);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        count += size_t(n);
+    }
+    const int status = ::close(fd);
+    if (count != bytes.size() || status != 0) {
+        ::unlink(file.c_str());
+        throw std::runtime_error("incomplete write");
+    }
+}
+
+uint64_t parse_integer(std::string_view text) {
+    uint64_t value = 0;
+    const auto p = std::from_chars(text.data(), text.data()+text.size(), value);
+    require(p.ec == std::errc{} && p.ptr == text.data()+text.size(), "invalid unsigned integer");
+    return value;
+}
+
+Seed parse_seed(std::string_view hex) {
+    require(hex.size() == 64, "expected 32-byte hexadecimal field");
+    Seed seed{};
+    for (size_t i=0; i<seed.size(); ++i) {
+        const char* p = hex.data()+2*i;
+        uint8_t value = 0;
+        auto parsed = std::from_chars(p, p+2, value, 16);
+        require(parsed.ec == std::errc{} && parsed.ptr == p+2, "malformed hexadecimal field");
+        seed[i] = value;
+    }
+    return seed;
+}
+
+template<class Sequence>
+std::string hex(const Sequence& bytes) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(2*bytes.size());
+    for (uint8_t byte : bytes) {
+        result.push_back(digits[byte >> 4]);
+        result.push_back(digits[byte & 15]);
+    }
+    return result;
+}
+
+std::vector<nb::threshold::FundedCoin> read_ledger(const fs::path& dir) {
+    std::vector<nb::threshold::FundedCoin> notes;
+    const auto count = std::distance(fs::directory_iterator(dir), fs::directory_iterator());
+    require(count >= 3 && count <= 65536, "ledger size out of range");
+    for (size_t i=0; i<static_cast<size_t>(count); ++i) {
+        auto file = dir/("note-" + std::to_string(i) + ".bin");
+        notes.push_back(wallet::decode_shielded_note(read_file(file)));
+    }
+    return notes;
+}
+
+using Opening = sparkpq::shielded::values::Opening;
+using Note = nb::threshold::FundedCoin;
+namespace member = sparkpq::shielded::member;
+
+std::array<size_t,3> indices(std::string_view text) {
+    std::array<size_t,3> result{};
+    for (size_t i=0; i<result.size(); ++i) {
+        auto pos = text.find(',');
+        require((pos == text.npos) == (i+1 == result.size()), "expected three comma-separated ledger indices");
+        result[i] = parse_integer(text.substr(0, pos));
+        if (pos != text.npos) text.remove_prefix(pos+1);
+    }
+    require(result[0] != result[1] && result[0] != result[2] && result[1] != result[2], "duplicate ledger input");
+    return result;
+}
+
+Seed as_seed(const Bytes& bytes) {
+    require(bytes.size()==32, "expected 32-byte seed");
+    Seed seed{};
+    std::copy(bytes.begin(), bytes.end(), seed.begin());
+    return seed;
+}
+
+constexpr size_t draft_randomness_bytes = 2*32+3*192;
+struct Plan {
+    transfer::Context ctx;
+    nb::OfflineSuite suite;
+    std::vector<Note> ledger;
+    transfer::Transfer tx;
+    transfer::Witnesses witnesses;
+    transfer::OutputOpenings openings;
+    transfer::Devices devices;
+    Plan(const transfer::Context& c, std::vector<Note> notes)
+        : ctx(c), suite(wallet::shielded_wallet_domain(c.chain)), ledger(std::move(notes)) {}
+};
+
+Plan read_plan(char** argv, const Bytes& random) {
+    require(random.size()==draft_randomness_bytes, "invalid private draft");
+    const transfer::Context ctx{parse_seed(argv[2]), parse_seed(argv[3]), parse_seed(argv[4])};
+    const fs::path wallet_dir=argv[6], output_dir=argv[11];
+    const auto a=parse_integer(argv[7]), b=parse_integer(argv[8]);
+    require(a<3 && b<3 && a!=b, "two distinct device slots required");
+    const std::array<unsigned,2> slots{unsigned(a),unsigned(b)};
+    auto selected=indices(argv[9]);
+    Plan p(ctx,read_ledger(argv[10]));
+    p.tx.fee=parse_integer(argv[5]);
+    const auto address=wallet::decode_threshold_address(read_file(wallet_dir/"address.bin"));
+    wallet::OfflineWallet tracker(as_seed(read_file(wallet_dir/"tracking.seed")),ctx.chain,p.suite);
+    p.devices.executable=fs::canonical("/proc/self/exe");
+    for (size_t j=0; j<2; ++j) {
+        std::copy_n(random.begin()+32*j,32,p.devices.auth_masks[j].begin());
+        p.devices.directories[j]=wallet_dir/("device-"+std::to_string(slots[j]));
+        p.tx.auth_keys[j]=p.suite.diversify(address.roster[slots[j]],p.devices.auth_masks[j]);
+    }
+    for (size_t i=0; i<3; ++i) {
+        const auto& note=p.ledger.at(selected[i]);
+        const auto owned=wallet::shielded_recover(p.suite,tracker,address.roster,note);
+        require(owned.has_value(), "selected input does not belong to this wallet");
+        auto& w=p.witnesses[i];
+        w.index=selected[i];
+        w.tracking=owned->tracking;
+        w.original=owned->opening;
+        w.refreshed=w.original;
+        std::copy_n(random.begin()+64+192*i,192,w.refreshed.blind.begin());
+        w.masks.slots=slots;
+        w.masks.auth_masks=p.devices.auth_masks;
+        for (size_t j=0; j<2; ++j) w.masks.note_masks[j]=owned->masks[slots[j]];
+        p.tx.nullifiers[i]=member::tag(p.suite,note,w.tracking);
+        p.tx.refreshed[i]=sparkpq::shielded::values::commit(w.refreshed);
+    }
+    for (size_t i=0; i<4; ++i) {
+        const auto suffix=std::to_string(i)+".bin";
+        p.tx.outputs[i]=wallet::decode_shielded_note(read_file(output_dir/("output-"+suffix)));
+        p.openings[i]=wallet::decode_shielded_opening(read_file(output_dir/("opening-"+suffix)));
+    }
+    std::array<uint64_t,3> in{}, out{};
+    auto add=[](auto& totals,const Opening& opening) {
+        require(opening.asset<3 && opening.amount<=std::numeric_limits<uint64_t>::max()-totals[opening.asset],
+                "invalid per-asset total");
+        totals[opening.asset]+=opening.amount;
+    };
+    for (const auto& w:p.witnesses) add(in,w.original);
+    for (size_t i=0; i<4; ++i) {
+        const auto commitment=sparkpq::shielded::values::commit(p.openings[i]);
+        const auto& encoded=p.tx.outputs[i].coin.commitment;
+        for (size_t j=0; j<encoded.size(); ++j)
+            require(encoded[j]==(uint16_t(commitment[2*j]) | (uint16_t(commitment[2*j+1])<<8)),
+                    "output opening mismatch");
+        add(out,p.openings[i]);
+    }
+    require(in[0]>=p.tx.fee && in[0]-p.tx.fee==out[0] && in[1]==out[1] && in[2]==out[2],
+            "asset balance or native fee mismatch");
+    return p;
+}
+
+std::optional<unsigned> bench_depth(int& argc,char** argv) {
+    if (argc<4 || std::string_view(argv[argc-2])!="--population") return {};
+    const auto count=parse_integer(argv[argc-1]);
+    size_t capacity=8;
+    for (unsigned k=0; k<=7; ++k,capacity*=8) {
+        if (capacity==count) { argc-=2; return k; }
+    }
+    throw std::runtime_error("population must be a power of eight from 8 through 2^24");
+}
+
+void print_stats(const transfer::Transfer& tx,const transfer::Stats& stats,size_t frame_size) {
+    const auto sum=[](const auto& bodies) {
+        size_t total=0;
+        for (const auto& body:bodies) total+=body.size();
+        return total;
+    };
+    const size_t members=sum(tx.members);
+    const size_t responses=sum(tx.responses);
+    std::cout << "{\"frame_bytes\":" << frame_size
+              << ",\"proof_body_bytes\":" << members+responses+tx.common.size()
+              << ",\"membership_body_bytes\":" << members
+              << ",\"value_body_bytes\":" << tx.responses[0].size()
+              << ",\"approval_body_bytes\":" << tx.responses[1].size()+tx.responses[2].size()
+              << ",\"joint_attempts\":" << stats.joint_attempts
+              << ",\"membership_ms\":" << stats.membership_ms
+              << ",\"joint_ms\":" << stats.joint_ms << "}\n";
+}
+
+int run(int argc,char** argv) {
+    require(argc>=2,"missing command");
+    const std::string_view mode=argv[1];
+    if (mode=="s3-device-worker" && argc==4) {
+        transfer::run_device(parse_seed(argv[2]),argv[3]);
+        return 0;
+    }
+    if (mode=="approve" && argc==4) {
+        transfer::approve_device(argv[2],parse_seed(argv[3]));
+        return 0;
+    }
+    const auto k=bench_depth(argc,argv);
+    if (((mode=="draft" || mode=="review") && argc==13) || (mode=="sign" && argc==14)) {
+        const bool drafting=mode=="draft";
+        Bytes random(draft_randomness_bytes);
+        if (drafting)
+            require(RAND_bytes(random.data(),static_cast<int>(random.size()))==1,"random generation failed");
+        else
+            random=read_file(argv[12]);
+        auto p=read_plan(argv,random);
+        std::optional<sparkpq::shielded::scale::Population> population;
+        if (k) population.emplace(p.suite,p.ledger,*k);
+        const auto count=population ? population->size() : p.ledger.size();
+        const auto headers=population ? population->digest() : member::header_digest(p.ledger);
+        const auto digest=transfer::intent(p.ctx,count,headers,p.tx);
+        if (mode!="sign") {
+            if (drafting) create_file(argv[12],random);
+            std::cout << hex(digest) << '\n';
+        } else {
+            transfer::Stats stats;
+            if (population) {
+                auto ring=[&](const auto& ref,const auto& auth) {return population->ring(ref,auth);};
+                stats=transfer::prove_benchmark(p.suite,p.ctx,p.ledger,count,headers,ring,p.tx,p.witnesses,p.openings,p.devices);
+            } else {
+                stats=transfer::prove(p.suite,p.ctx,p.ledger,p.tx,p.witnesses,p.openings,p.devices);
+            }
+            auto wire=transfer::encode(p.tx);
+            create_file(argv[13],wire);
+            print_stats(p.tx,stats,wire.size());
+        }
+        return 0;
+    }
+    if (mode=="inspect" && argc==3 && !k) {
+        const auto tx=transfer::decode(read_file(argv[2]));
+        std::cout << "{\"fee\":" << tx.fee << ",\"tags\":[";
+        for (size_t i=0; i<tx.nullifiers.size(); ++i) {
+            if (i) std::cout << ',';
+            std::cout << '"' << hex(tx.nullifiers[i]) << '"';
+        }
+        std::cout << "]}\n";
+        return 0;
+    }
+    if (mode=="verify" && argc==7) {
+        transfer::Context ctx{parse_seed(argv[2]),parse_seed(argv[3]),parse_seed(argv[4])};
+        const nb::OfflineSuite suite(wallet::shielded_wallet_domain(ctx.chain));
+        auto tx=transfer::decode(read_file(argv[6]));
+        const auto ledger=read_ledger(argv[5]);
+        if (k) {
+            using Clock=std::chrono::steady_clock;
+            const auto begin=Clock::now();
+            sparkpq::shielded::scale::Population population(suite,ledger,*k);
+            const auto ready=Clock::now();
+            auto ring=[&](const auto& ref,const auto& auth) {return population.ring(ref,auth);};
+            require(transfer::verify_benchmark(suite,ctx,population.size(),population.digest(),ring,tx),"benchmark transfer did not verify");
+            const auto done=Clock::now();
+            const std::chrono::duration<double,std::milli> setup=ready-begin, proof=done-ready;
+            std::cout<<"{\"population_ms\":"<<setup.count()<<",\"verify_ms\":"<<proof.count()<<"}\n";
+        } else {
+            require(transfer::verify(suite,ctx,ledger,tx),"transfer did not verify");
+        }
+        return 0;
+    }
+    throw std::runtime_error("expected draft/sign CHAIN ROOT PREVOUT FEE WALLET SLOT1 SLOT2 I,J,K LEDGER OUTPUT_DIR PRIVATE_DRAFT [FRAME], approve DEVICE INTENT, or verify CHAIN ROOT PREVOUT LEDGER FRAME");
+}
+} // namespace
+
+int main(int argc,char** argv) {
+    try { return run(argc,argv); }
+    catch (const std::exception& e) {
+        std::cerr << "shielded transfer: " << e.what() << '\n';
+        return 1;
+    }
+}

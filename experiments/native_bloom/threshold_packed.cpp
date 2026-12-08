@@ -94,6 +94,9 @@ void set_poly(Bytes& bytes,size_t index,const Poly& poly) {
 }
 }
 
+bloom::PolyVec binary_factors(const Coin& coin) { return coin_factors(coin); }
+bloom::Poly evaluate_tag(const bloom::PolyVec& hs, const bloom::SecretKey& key) { return evaluate(hs,key); }
+
 Coeffs tag(const OfflineSuite& suite,const Coin& coin,const bloom::SecretKey& key) {
     check(coin.key==suite.public_key(key),"packed note secret does not open funded key");
     return buckets(evaluate(coin_factors(coin),key));

@@ -60,7 +60,9 @@ inline void send(int fd, const Packet& payload) {
 // channel, kills the worker if still running and reaps it before any retry.
 class Worker {
 public:
-    Worker(const std::string& chain, const std::filesystem::path& directory) {
+    Worker(const std::string& chain, const std::filesystem::path& directory,
+           const std::filesystem::path& executable = "/proc/self/exe",
+           const char* mode = "device-joint") {
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0)
             throw std::runtime_error("creating device channel failed");
@@ -69,7 +71,7 @@ public:
             if (::dup2(pair[1], STDIN_FILENO) < 0 || ::dup2(pair[1], STDOUT_FILENO) < 0) _exit(120);
             ::close(pair[0]);
             ::close(pair[1]);
-            ::execl("/proc/self/exe", "sparkpq_packed_threshold_bench", "device-joint",
+            ::execl(executable.c_str(), executable.c_str(), mode,
                     chain.c_str(), directory.c_str(), static_cast<char*>(nullptr));
             _exit(121);
         }

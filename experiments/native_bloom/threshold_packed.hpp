@@ -7,6 +7,8 @@ namespace sparkpq::native_bloom::threshold::packed {
 // minted in this suite. One funded note must never span two nullifier domains.
 inline constexpr size_t rows = 9;
 inline constexpr size_t rank = 8;
+bloom::PolyVec binary_factors(const Coin&);
+bloom::Poly evaluate_tag(const bloom::PolyVec&,const bloom::SecretKey&);
 Coeffs tag(const OfflineSuite&, const Coin&, const bloom::SecretKey&);
 Bytes transcript(const AuthKeys&, const Bytes& message);
 bloom::PublicParams parameters(const OfflineSuite&, const Coeffs& public_tag, unsigned k = 0,

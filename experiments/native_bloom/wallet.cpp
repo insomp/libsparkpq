@@ -1,4 +1,5 @@
 #include "wallet.hpp"
+#include "shielded_wallet.hpp"
 #include "threshold_wallet.hpp"
 #include <openssl/evp.h>
 #ifdef SPARKPQ_USE_OQS
@@ -337,8 +338,7 @@ struct TemporaryPlain {
 };
 
 Bytes threshold_ad(const ThresholdAddress& address,const threshold::FundedCoin& f,
-                   std::span<const uint8_t> kem){
-    const std::string_view label="FiroPQ/threshold-receipt/v3";
+                   std::span<const uint8_t> kem,std::string_view label="FiroPQ/threshold-receipt/v3"){
     Bytes ad(label.begin(),label.end());
     append(ad,checksum(encode_threshold_address(address)));
     for(auto x:f.coin.key) integer(ad,x,2);
@@ -388,6 +388,97 @@ std::optional<ThresholdDecoded> receive_threshold(const OfflineSuite& s,const Of
     }catch(const std::exception&){return {};}
 }
 } // namespace
+
+Bytes encode_shielded_opening(const shielded::values::Opening& o) {
+    need(o.asset<3 && o.amount>0,"invalid shielded note opening");
+    Bytes out;out.reserve(shielded_plain_bytes);out.push_back(o.asset);
+    integer(out,o.amount,8);append(out,o.blind);return out;
+}
+shielded::values::Opening decode_shielded_opening(const Bytes& data) {
+    need(data.size()==shielded_plain_bytes && data[0]<3,"shielded opening framing");
+    shielded::values::Opening o{};
+    o.asset=data[0];o.amount=read(std::span<const uint8_t>(data).subspan(1,8));
+    need(o.amount>0,"zero shielded note");
+    std::copy_n(data.begin()+9,o.blind.size(),o.blind.begin());return o;
+}
+shielded::values::Opening fresh_shielded_opening(uint8_t asset,Amount amount) {
+    need(asset<3 && amount>0,"shielded amount or asset");
+    shielded::values::Opening o{asset,amount,{}};random(o.blind);return o;
+}
+namespace {
+bloom::Poly shielded_commitment(const shielded::values::Opening& o) {
+    const auto commitment=shielded::values::commit(o);
+    bloom::Poly poly{};
+    for(size_t c=0;c<bloom::D;++c)poly[c]=uint16_t(commitment[2*c])|(uint16_t(commitment[2*c+1])<<8);
+    return poly;
+}
+void check_shielded_suite(const OfflineSuite& s,const ThresholdAddress& a) {
+    need(a.tracking.suite==s.seed() && s.seed()==OfflineSuite::suite_id(shielded_wallet_domain(a.tracking.chain)),
+         "shielded wallet domain");
+    (void)encode_threshold_address(a);
+}
+constexpr std::string_view shielded_ad_label="SparkPQ/shielded/three-assets/envelope/v1";
+}
+threshold::FundedCoin shielded_pay(const OfflineSuite& s,const Seed& chain,const ThresholdAddress& a,
+                                  const shielded::values::Opening& o) {
+    check_shielded_suite(s,a);need(chain==a.tracking.chain,"shielded address chain");
+    TemporaryPlain clear{encode_shielded_opening(o)};
+    TemporarySeed ss,mask,key;
+    Bytes kem(CT);auto pk=key_import(a.tracking.kem_key,false);
+    encaps(pk,kem,ss.bytes);
+    mask.bytes=derive32(ss.bytes,"shielded-note-owner-v1",chain,s.seed(),0);
+    threshold::FundedCoin f;
+    f.coin.key=s.diversify(a.tracking.master_public,mask.bytes);
+    f.coin.commitment=shielded_commitment(o);
+    for(size_t i=0;i<3;++i){
+        mask.bytes=derive32(ss.bytes,"shielded-note-role-v1",chain,s.seed(),i);
+        f.roles[i]=s.diversify(a.roster[i],mask.bytes);
+    }
+    key.bytes=derive32(ss.bytes,"shielded-note-aead-v1",chain,s.seed(),0);
+    std::array<uint8_t,NONCE> nonce{};random(nonce);
+    auto cipher=encrypt(key.bytes,nonce,threshold_ad(a,f,kem,shielded_ad_label),clear.bytes);
+    f.coin.note=std::move(kem);append(f.coin.note,nonce);append(f.coin.note,cipher);
+    (void)encode_shielded_note(f);
+    return f;
+}
+ShieldedOwned::~ShieldedOwned() {
+    if(!tracking.s.empty())OPENSSL_cleanse(tracking.s.data(),tracking.s.size());
+    OPENSSL_cleanse(masks.data(),sizeof(masks));
+    OPENSSL_cleanse(&opening,sizeof(opening));
+}
+std::optional<ShieldedOwned> shielded_recover(const OfflineSuite& s,const OfflineWallet& w,
+        const threshold::Policy& roster,const threshold::FundedCoin& f) {
+    try{
+        (void)encode_shielded_note(f);
+        auto view=w.view();
+        TemporarySeed viewing{view.root};
+        OPENSSL_cleanse(view.root.data(),view.root.size());
+        const ThresholdAddress addr{view.address,roster};
+        check_shielded_suite(s,addr);
+        const auto& chain=view.address.chain;
+        TemporarySeed ss,key,track;
+        auto sk=offline_kem(viewing.bytes,chain,s.seed());
+        const auto note=std::span<const uint8_t>(f.coin.note);
+        const auto kem=note.first(CT);
+        if(!decaps(sk,kem,ss.bytes))return {};
+        key.bytes=derive32(ss.bytes,"shielded-note-aead-v1",chain,s.seed(),0);
+        auto plain=decrypt(key.bytes,note.subspan(CT,NONCE),threshold_ad(addr,f,kem,shielded_ad_label),
+                           note.subspan(CT+NONCE),shielded_plain_bytes);
+        if(!plain)return {};
+        TemporaryPlain clear{std::move(*plain)};
+        ShieldedOwned result{};
+        result.opening=decode_shielded_opening(clear.bytes);
+        if(shielded_commitment(result.opening)!=f.coin.commitment)return {};
+        for(size_t i=0;i<3;++i){
+            result.masks[i]=derive32(ss.bytes,"shielded-note-role-v1",chain,s.seed(),i);
+            if(s.diversify(roster[i],result.masks[i])!=f.roles[i])return {};
+        }
+        track.bytes=derive32(ss.bytes,"shielded-note-owner-v1",chain,s.seed(),0);
+        result.tracking=w.recover_key(track.bytes);
+        if(s.public_key(result.tracking)!=f.coin.key)return {};
+        return result;
+    }catch(const std::exception&){return {};}
+}
 
 Bytes encode_threshold_address(const ThresholdAddress& a){
     need(offline_shape(a.tracking)&&valid_roles(a.roster),"invalid threshold address");

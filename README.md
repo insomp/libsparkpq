@@ -1,5 +1,7 @@
 # libsparkpq — Spark PQ protocol research
 
+[Shielded FIRO, test USDC and test USDT payments with two independent signers](docs/shielded-three-assets/README.md)
+
 [Packed Module-LWR tags, two-device joint proof and measured spend sizes](docs/packed-joint/README.md)
 
 The optional native BLOOM build includes a funded, fixed-denomination two-of-three payment experiment. Two senders can pay one reusable offline address. Different pairs can approve different receipts, and an alternate pair spending the same receipt produces the same public tag. The default C++20 library builds a separate research scaffold without an active signer. The experimental suite is for research and isolated regtest use.

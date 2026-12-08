@@ -197,3 +197,5 @@ prepare_periodic(dest)
 from prepare_distinct_bench import prepare as prepare_distinct
 prepare_distinct(dest)
 subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("prepare_joint.py")), str(dest)], check=True)
+from prepare_shielded_scale import prepare as prepare_shielded_scale
+prepare_shielded_scale(dest)
