@@ -1,6 +1,5 @@
-// Included inside sparkpq::shielded::v7::transfer. The three input openings
-// use one authenticated base matrix, with a terminal challenge shared by the
-// aggregate membership response, the balance response, and both signers.
+// Joint payment coordinator. All membership, balance and signer responses
+// bind the same terminal challenge under the selected suite's domain.
 namespace {
 Bytes device_request(size_t position, const Seed& base, const AuthKeys& keys, const Seed& mask) {
     Writer writer;
@@ -17,7 +16,13 @@ bool check_response(const OfflineSuite& suite, const Transfer& tx, const Seed& b
     const size_t index = position - 1;
     const auto& body = tx.responses.at(index);
     if (body.empty() || body.size() > response_caps.at(index)) return false;
-    if (index == 0) return values::verify_balance(base, tx.fee, amounts, body);
+    if (index == 0) {
+#ifdef SPARKPQ_TRANSFER_V8
+        return values::verify_balance(base, tx.fee_asset, tx.fee, amounts, body);
+#else
+        return values::verify_balance(base, tx.fee, amounts, body);
+#endif
+    }
     return th::verify_approval(suite, tx.auth_keys[index - 1], base, body);
 }
 
@@ -36,6 +41,9 @@ void check_witnesses(const OfflineSuite& suite, const Transfer& tx,
         require(values::commit(w.refreshed) == tx.refreshed[i], "wrong refreshed opening");
         openings[i] = w.refreshed;
         const auto& note = real[w.index];
+#ifdef SPARKPQ_TRANSFER_V8
+        require(w.masks.slots[0] != w.masks.slots[1], "two distinct funded device roles required");
+#endif
         for (size_t j = 0; j < tx.auth_keys.size(); ++j) {
             require(w.masks.auth_masks[j] == devices.auth_masks[j] &&
                     w.masks.slots[j] < note.roles.size(), "mismatched device and membership masks");
@@ -106,7 +114,11 @@ Stats prove_benchmark(const OfflineSuite& suite, const Context& ctx, const std::
     Wipe wipe_second{second_request};
 
     const auto start = Clock::now();
+#ifdef SPARKPQ_TRANSFER_V8
+    const auto ring = ring_for(tx.refreshed[0], tx.auth_keys);
+#else
     const auto ring = ring_for(Commitment{}, tx.auth_keys);
+#endif
     const auto network = hex(ctx.chain);
     Stats stats;
     for (;;) {
@@ -126,10 +138,20 @@ Stats prove_benchmark(const OfflineSuite& suite, const Context& ctx, const std::
         };
         try {
             auto local = joint::prove_local(base, remote, [&](const joint::Terminal& terminal) {
+#ifdef SPARKPQ_TRANSFER_V8
+                const auto& w = witnesses[0];
+                return membership::prove(suite, ring, headers, count, real.at(w.index), tx.nullifiers[0],
+                                         tx.refreshed[0], tx.auth_keys, w, base, fresh_seed(), terminal);
+#else
                 return membership::prove(suite, ring, headers, count, real, tx.nullifiers, tx.refreshed,
                                          tx.auth_keys, witnesses, base, fresh_seed(), terminal);
+#endif
             }, [&] {
+#ifdef SPARKPQ_TRANSFER_V8
+                return values::prove_balance(base, tx.fee_asset, tx.fee, amounts, openings, fresh_seed());
+#else
                 return values::prove_balance(base, tx.fee, amounts, openings, fresh_seed());
+#endif
             }, publish);
             auto first_response = first.read();
             auto second_response = second.read();
@@ -175,9 +197,15 @@ bool verify_benchmark(const OfflineSuite& suite, const Context& ctx, size_t coun
         const auto amounts = commitments(tx);
         return joint::verify(base, tx.common, [&](Seed& precommit) {
             if (tx.membership.empty() || tx.membership.size() > membership_max) return false;
+#ifdef SPARKPQ_TRANSFER_V8
+            const auto ring = ring_for(tx.refreshed[0], tx.auth_keys);
+            return membership::verify(suite, ring, headers, count, tx.nullifiers[0], tx.refreshed[0],
+                                      tx.auth_keys, base, tx.membership, tx.common, precommit);
+#else
             const auto ring = ring_for(Commitment{}, tx.auth_keys);
             return membership::verify(suite, ring, headers, count, tx.nullifiers, tx.refreshed,
                                       tx.auth_keys, base, tx.membership, tx.common, precommit);
+#endif
         }, [&](size_t position) {
             return check_response(suite, tx, base, amounts, position);
         });

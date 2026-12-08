@@ -1,6 +1,12 @@
 // Compiled for distinct consensus wire versions. Keep legacy framing,
 // transcript domains and the version-specific coin/role relations explicit.
-#ifdef SPARKPQ_TRANSFER_V7
+#ifdef SPARKPQ_TRANSFER_V8
+#include "shielded_transfer_v8.hpp"
+#include "shielded_note_v6.hpp"
+#include "shielded_member_v8.hpp"
+#include "shielded_joint_v8.hpp"
+#include "shielded_values_v8.hpp"
+#elif defined(SPARKPQ_TRANSFER_V7)
 #include "shielded_transfer_v7.hpp"
 #include "shielded_note_v6.hpp"
 #include "shared_tx_v7.hpp"
@@ -24,7 +30,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#ifdef SPARKPQ_TRANSFER_V7
+#ifdef SPARKPQ_TRANSFER_V8
+namespace sparkpq::shielded::v8::transfer {
+namespace member = v6::member;
+#elif defined(SPARKPQ_TRANSFER_V7)
 namespace sparkpq::shielded::v7::transfer {
 namespace member = v6::member;
 namespace values = v6::values;
@@ -37,7 +46,10 @@ namespace {
 namespace th=native_bloom::threshold;
 #ifdef SPARKPQ_TRANSFER_V6
 namespace wallet=sparkpq::shielded::v6::wallet;
-#ifdef SPARKPQ_TRANSFER_V7
+#ifdef SPARKPQ_TRANSFER_V8
+constexpr auto frame_magic="S1T8", request_magic="S8DR", worker_command="s8-device-worker";
+constexpr auto transfer_domain="SparkPQ/one-input/typed-fee-transfer/v8";
+#elif defined(SPARKPQ_TRANSFER_V7)
 constexpr auto frame_magic="S3T3", request_magic="S7DR", worker_command="s7-device-worker";
 constexpr auto transfer_domain="SparkPQ/three-asset/shared-fold-transfer/v7";
 #else
@@ -60,7 +72,7 @@ using th::framing::nonzero;
 using th::framing::digest;
 using Clock=std::chrono::steady_clock;
 using Hashes=std::array<Seed,3>;
-#ifdef SPARKPQ_TRANSFER_V7
+#if defined(SPARKPQ_TRANSFER_V7) && !defined(SPARKPQ_TRANSFER_V8)
 constexpr size_t membership_max=3*256*1024;
 #else
 constexpr size_t membership_max=256*1024;
@@ -97,7 +109,12 @@ void check_commitment(const Commitment& c) {
 }
 
 void public_fields(Writer& out,const Transfer& tx) {
+#ifdef SPARKPQ_TRANSFER_V8
+    require(tx.fee_asset < 3 && tx.fee > 0, "invalid fee asset or zero fee");
+    out.number(tx.fee_asset, 1);
+#else
     require(tx.fee<=native_bloom::MAX_AMOUNT,"shielded fee range");
+#endif
     out.number(tx.fee,8);
     std::set<Coeffs> tags;
     for(size_t i=0;i<tx.nullifiers.size();++i) {
@@ -127,7 +144,7 @@ values::Commitments commitments(const Transfer& tx) {
         const auto& c=tx.outputs[i].coin.commitment;
         for(size_t j=0;j<c.size();++j){
             require(c[j]<bloom::P,"noncanonical output commitment");
-            result[3+i][2*j]=uint8_t(c[j]); result[3+i][2*j+1]=uint8_t(c[j]>>8);
+            result[tx.refreshed.size()+i][2*j]=uint8_t(c[j]); result[tx.refreshed.size()+i][2*j+1]=uint8_t(c[j]>>8);
         }
     }
     return result;
@@ -228,8 +245,12 @@ Bytes encode(const Transfer& tx) {
 Transfer decode(const Bytes& data) {
     require(data.size()<=wire_limit,"shielded transaction wire limit");
     Reader r{data};r.header(frame_magic);
-    Transfer tx;tx.fee=r.number(8);
-    for(size_t i=0;i<3;++i){
+    Transfer tx;
+#ifdef SPARKPQ_TRANSFER_V8
+    tx.fee_asset = static_cast<uint8_t>(r.number(1));
+#endif
+    tx.fee=r.number(8);
+    for(size_t i=0;i<tx.nullifiers.size();++i){
 #ifdef SPARKPQ_TRANSFER_V6
         member::PackedTag packed{};
         const auto bytes=r.take(packed.size());
@@ -259,7 +280,7 @@ Transfer decode(const Bytes& data) {
 }
 
 Seed intent(const Context& ctx,size_t count,const Seed& headers,const Transfer& tx) {
-    require(nonzero(ctx.chain)&&nonzero(ctx.previous_root)&&nonzero(ctx.prevout_id)&&count>=3,
+    require(nonzero(ctx.chain)&&nonzero(ctx.previous_root)&&nonzero(ctx.prevout_id)&&count>=tx.nullifiers.size(),
             "shielded transfer context");
     Writer w;w.header(transfer_domain);
     w.raw(ctx.chain);w.raw(ctx.previous_root);w.raw(ctx.prevout_id);w.number(count,8);w.raw(headers);

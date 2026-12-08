@@ -1,0 +1,61 @@
+name: One-input shielded payment benchmark
+on:
+  push:
+    branches: [research/packed-joint-threshold]
+    paths:
+      - 'experiments/native_bloom/*v8*'
+      - 'experiments/native_bloom/shielded_transfer_tool.cpp'
+      - 'experiments/native_bloom/shielded_transfer_impl.inc'
+      - 'experiments/native_bloom/shielded_scale_v6.cpp'
+      - 'experiments/native_bloom/shielded_scale_v6_bench.py'
+      - '.github/workflows/one-input-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: ${{ matrix.asset }} at 2^24 headers
+    if: github.repository == 'insomp/libsparkpq'
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        asset: [FIRO, USDC, USDT]
+    steps:
+      - name: Install benchmark prerequisites
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git cmake g++ make libboost-dev libssl-dev python3
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned BLOOM source
+        run: |
+          git init --object-format=sha256 bloom-lrs
+          git -C bloom-lrs remote add origin https://github.com/reubenyap/bloom-lrs.git
+          git -C bloom-lrs fetch --depth=1 origin dc348a1d8eacd739b6afbba37bd535acd6138988aba8d5c23d03d01aaa0073d5
+          git -C bloom-lrs checkout --detach FETCH_HEAD
+          python3 experiments/native_bloom/prepare.py bloom-lrs --check
+      - name: Build wallet and transfer prover
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPARKPQ_BUILD_NATIVE_BLOOM=ON \
+            -DSPARKPQ_BUILD_DURABLE_STATE=OFF -DSPARKPQ_BUILD_PQ_WALLET=ON \
+            -DSPARKPQ_BLOOM_SOURCE_DIR="$PWD/bloom-lrs"
+          cmake --build build --parallel 2 --target sparkpq_shielded_wallet_v6_tool sparkpq_shielded_transfer_v8_tool
+      - name: Prove and verify on a fresh wallet and full population
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          mkdir -p results
+          python3 experiments/native_bloom/shielded_scale_v8_bench.py --bin-dir build/experiments/native_bloom \
+            --asset "$ASSET" --population 16777216 --result "results/$ASSET-2p24.json" | tee results/timings.log
+      - name: Upload the per-asset result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: one-input-${{ matrix.asset }}-2p24
+          path: results/
+          if-no-files-found: warn

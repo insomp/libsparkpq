@@ -163,6 +163,11 @@ SecretKey witness(uint64_t fee,const Openings& openings) {
 } // namespace detail
 using namespace detail;
 
+const bloom::Poly& amount_generator(size_t row,size_t asset) {
+    require(asset<types,"unknown shielded value asset");
+    return generators(row).at(asset);
+}
+
 const bloom::PolyVec& blind_generators(size_t row) {
     static const auto blinding=[] {
         std::array<bloom::PolyVec,commitment_rows> result;

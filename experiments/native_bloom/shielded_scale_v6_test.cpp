@@ -1,4 +1,5 @@
 #include "shielded_scale_v6.hpp"
+#include "shielded_member_v8.hpp"
 #include <bloom/shake.h>
 #include <algorithm>
 #include <iostream>
@@ -88,6 +89,47 @@ int main() {
     check(proof==prove(dense),"deterministic dense and structured proof mismatch");
     check(m::verify(suite,ledger,nullifier,fresh,keys,m::Seed{41},proof),
           "canonical dense verifier must accept the structured proof");
+    // The one-input suite shares its terminal challenge with the authorization
+    // and value arguments. The enclosing verifier reconstructs the full hash.
+    namespace one = sparkpq::shielded::v8::membership;
+    const m::Seed intent{70};
+    auto challenge=[](const m::Seed& member) {
+        m::Seed digest{};
+        bloom::Shake256(member).squeeze(digest);
+        return digest;
+    };
+    m::Seed common{};
+    m::Bytes response;
+    for(unsigned i=1;i<=128 && response.empty();++i) {
+        try {
+            response=one::prove(suite,accelerated,population.digest(),ledger.size(),funded,
+                nullifier,fresh,keys,witness,intent,m::Seed{uint8_t(i)},[&](const m::Seed& member){
+                    return common=challenge(member);
+                });
+        } catch(const bloom::joint::Retry&) {}
+    }
+    check(!response.empty(),"one-input membership retry limit");
+    auto accepts=[&](const m::Seed& context,const m::Commitment& refresh,const m::AuthKeys& roles) {
+        m::Seed member{};
+        return one::verify(suite,dense,population.digest(),ledger.size(),nullifier,refresh,
+                           roles,context,response,common,member) && challenge(member)==common;
+    };
+    check(accepts(intent,fresh,keys),"one-input accelerated proof failed dense validation");
+    check(!accepts(m::Seed{71},fresh,keys),"one-input proof reused with another intent");
+    auto other_roles=keys;
+    std::swap(other_roles[0],other_roles[1]);
+    check(!accepts(intent,fresh,other_roles),"one-input proof reused with reordered signers");
+    auto other_fresh=fresh;
+    other_fresh[2*bloom::D]^=1;
+    check(!accepts(intent,other_fresh,keys),"one-input proof reused with changed commitment");
+    m::Seed legacy_member{};
+    bool legacy_replay=bloom::joint::detail::verify_with_challenge(common,legacy_member,[&] {
+        return m::verify_ring(suite,dense,population.digest(),ledger.size(),nullifier,
+                              fresh,keys,intent,response);
+    },true);
+    check(!legacy_replay || challenge(legacy_member)!=common,"cross-suite member replay");
+    std::cout << "v8 one-input membership: streamed proof verified on the dense set; changed intent, "
+                 "signer order, refresh and cross-suite replay rejected\n";
     ledger[1].coin.commitment[bloom::D]=(ledger[1].coin.commitment[bloom::D]+1)%bloom::P;
     check(!m::verify(suite,ledger,nullifier,fresh,keys,m::Seed{41},proof),
           "changing the unselected second commitment row must invalidate the proof");

@@ -1,6 +1,9 @@
 #ifdef SPARKPQ_TRANSFER_V6
 #include "shielded_wallet_v6.hpp"
-#ifdef SPARKPQ_TRANSFER_V7
+#ifdef SPARKPQ_TRANSFER_V8
+#include "shielded_transfer_v8.hpp"
+#include "shielded_scale_v8_count.hpp"
+#elif defined(SPARKPQ_TRANSFER_V7)
 #include "shielded_transfer_v7.hpp"
 #include "common_ring_v7.hpp"
 #else
@@ -37,7 +40,9 @@ namespace nb = sparkpq::native_bloom;
 namespace shield = sparkpq::shielded::v6;
 namespace wallet = shield::wallet;
 using Note = shield::FundedCoin;
-#ifdef SPARKPQ_TRANSFER_V7
+#ifdef SPARKPQ_TRANSFER_V8
+constexpr std::string_view worker_command="s8-device-worker";
+#elif defined(SPARKPQ_TRANSFER_V7)
 constexpr std::string_view worker_command="s7-device-worker";
 #else
 constexpr std::string_view worker_command="s6-device-worker";
@@ -48,11 +53,20 @@ namespace wallet = nb::wallet;
 using Note = nb::threshold::FundedCoin;
 constexpr std::string_view worker_command="s3-device-worker";
 #endif
+#ifdef SPARKPQ_TRANSFER_V8
+namespace transfer = sparkpq::shielded::v8::transfer;
+using Measurement = sparkpq::shielded::v8::scale::Measurement;
+constexpr size_t fee_asset_args = 1;
+#else
+constexpr size_t fee_asset_args = 0;
 #ifdef SPARKPQ_TRANSFER_V7
 namespace transfer = sparkpq::shielded::v7::transfer;
+using Measurement = sparkpq::shielded::v7::FoldMeasurement;
 #else
 namespace transfer = shield::transfer;
 #endif
+#endif
+constexpr size_t input_count = std::tuple_size_v<transfer::Witnesses>;
 namespace member = shield::member;
 using nb::Bytes;
 using nb::Seed;
@@ -125,7 +139,7 @@ std::string hex(const Sequence& bytes) {
 std::vector<Note> read_ledger(const fs::path& dir) {
     std::vector<Note> notes;
     const auto count = std::distance(fs::directory_iterator(dir), fs::directory_iterator());
-    require(count >= 3 && count <= 65536, "ledger size out of range");
+    require(count >= static_cast<std::ptrdiff_t>(input_count) && count <= 65536, "ledger size out of range");
     for (size_t i=0; i<static_cast<size_t>(count); ++i) {
         auto file = dir/("note-" + std::to_string(i) + ".bin");
         notes.push_back(wallet::decode_shielded_note(read_file(file)));
@@ -135,15 +149,16 @@ std::vector<Note> read_ledger(const fs::path& dir) {
 
 using Opening = shield::values::Opening;
 
-std::array<size_t,3> indices(std::string_view text) {
-    std::array<size_t,3> result{};
+std::array<size_t,input_count> indices(std::string_view text) {
+    std::array<size_t,input_count> result{};
     for (size_t i=0; i<result.size(); ++i) {
-        auto pos = text.find(',');
-        require((pos == text.npos) == (i+1 == result.size()), "expected three comma-separated ledger indices");
-        result[i] = parse_integer(text.substr(0, pos));
+        const auto pos = text.find(',');
+        require((pos == text.npos) == (i+1 == result.size()), "wrong number of ledger indices");
+        const auto index = parse_integer(text.substr(0, pos));
+        require(std::find(result.begin(), result.begin()+i, index)==result.begin()+i, "duplicate ledger input");
+        result[i] = index;
         if (pos != text.npos) text.remove_prefix(pos+1);
     }
-    require(result[0] != result[1] && result[0] != result[2] && result[1] != result[2], "duplicate ledger input");
     return result;
 }
 
@@ -155,7 +170,7 @@ Seed as_seed(const Bytes& bytes) {
 }
 
 constexpr size_t blind_bytes = std::tuple_size_v<shield::values::Blind>;
-constexpr size_t draft_randomness_bytes = 2*32+3*blind_bytes;
+constexpr size_t draft_randomness_bytes = 2*32+input_count*blind_bytes;
 struct Plan {
     transfer::Context ctx;
     nb::OfflineSuite suite;
@@ -171,13 +186,19 @@ struct Plan {
 Plan read_plan(char** argv, const Bytes& random) {
     require(random.size()==draft_randomness_bytes, "invalid private draft");
     const transfer::Context ctx{parse_seed(argv[2]), parse_seed(argv[3]), parse_seed(argv[4])};
-    const fs::path wallet_dir=argv[6], output_dir=argv[11];
-    const auto a=parse_integer(argv[7]), b=parse_integer(argv[8]);
+    char** fee_tail = argv + 5 + fee_asset_args;
+    const fs::path wallet_dir=fee_tail[1], output_dir=fee_tail[6];
+    const auto a=parse_integer(fee_tail[2]), b=parse_integer(fee_tail[3]);
     require(a<3 && b<3 && a!=b, "two distinct device slots required");
     const std::array<unsigned,2> slots{unsigned(a),unsigned(b)};
-    auto selected=indices(argv[9]);
-    Plan p(ctx,read_ledger(argv[10]));
-    p.tx.fee=parse_integer(argv[5]);
+    auto selected=indices(fee_tail[4]);
+    Plan p(ctx,read_ledger(fee_tail[5]));
+    p.tx.fee=parse_integer(fee_tail[0]);
+#ifdef SPARKPQ_TRANSFER_V8
+    const auto asset = parse_integer(argv[5]);
+    require(asset < 3 && p.tx.fee > 0, "invalid fee asset or zero fee");
+    p.tx.fee_asset = static_cast<uint8_t>(asset);
+#endif
 #ifdef SPARKPQ_TRANSFER_V6
     const auto keys=wallet::load_wallet(p.suite,ctx.chain,wallet_dir);
     const auto& roster=keys.view.incoming.roles;
@@ -198,7 +219,7 @@ Plan read_plan(char** argv, const Bytes& random) {
         p.devices.directories[j]=wallet_dir/("device-"+std::to_string(slots[j]));
         p.tx.auth_keys[j]=p.suite.diversify(roster[slots[j]],p.devices.auth_masks[j]);
     }
-    for (size_t i=0; i<3; ++i) {
+    for (size_t i=0; i<p.witnesses.size(); ++i) {
         const auto& note=p.ledger.at(selected[i]);
 #ifdef SPARKPQ_TRANSFER_V6
         const auto owned=wallet::scan(p.suite,keys.view.incoming,note);
@@ -226,7 +247,7 @@ Plan read_plan(char** argv, const Bytes& random) {
         for (size_t j=0; j<2; ++j) w.masks.note_masks[j]=owned->masks[slots[j]];
         p.tx.refreshed[i]=shield::values::commit(w.refreshed);
     }
-    for (size_t i=0; i<4; ++i) {
+    for (size_t i=0; i<p.openings.size(); ++i) {
         const auto suffix=std::to_string(i)+".bin";
         p.tx.outputs[i]=wallet::decode_shielded_note(read_file(output_dir/("output-"+suffix)));
         p.openings[i]=wallet::decode_shielded_opening(read_file(output_dir/("opening-"+suffix)));
@@ -238,7 +259,7 @@ Plan read_plan(char** argv, const Bytes& random) {
         totals[opening.asset]+=opening.amount;
     };
     for (const auto& w:p.witnesses) add(in,w.original);
-    for (size_t i=0; i<4; ++i) {
+    for (size_t i=0; i<p.openings.size(); ++i) {
         const auto commitment=shield::values::commit(p.openings[i]);
         const auto& encoded=p.tx.outputs[i].coin.commitment;
         for (size_t j=0; j<encoded.size(); ++j)
@@ -246,8 +267,16 @@ Plan read_plan(char** argv, const Bytes& random) {
                     "output opening mismatch");
         add(out,p.openings[i]);
     }
+#ifdef SPARKPQ_TRANSFER_V8
+    require(p.witnesses[0].original.asset == p.tx.fee_asset, "fee asset differs from funded input");
+    for (const auto& o : p.openings) require(o.asset == p.tx.fee_asset, "output asset differs from fee asset");
+    const auto funded = in[p.tx.fee_asset];
+    require(funded >= p.tx.fee && out[p.tx.fee_asset] == funded - p.tx.fee,
+            "one-input payment amounts do not balance");
+#else
     require(in[0]>=p.tx.fee && in[0]-p.tx.fee==out[0] && in[1]==out[1] && in[2]==out[2],
             "asset balance or native fee mismatch");
+#endif
     return p;
 }
 
@@ -261,8 +290,12 @@ std::optional<unsigned> bench_depth(int& argc,char** argv) {
     throw std::runtime_error("population must be a power of eight from 8 through 2^24");
 }
 
-#ifdef SPARKPQ_TRANSFER_V7
-void print_fold_counts(const sparkpq::shielded::v7::FoldMeasurement& measured) {
+#ifdef SPARKPQ_TRANSFER_V8
+void print_fold_counts(const Measurement& measured) {
+    std::cout << ",\"first_passes\":" << measured.first_passes << ",\"first_columns\":" << measured.first_columns;
+}
+#elif defined(SPARKPQ_TRANSFER_V7)
+void print_fold_counts(const Measurement& measured) {
     std::cout << ",\"shared_first_passes\":" << measured.first_passes
               << ",\"shared_fold_levels\":" << measured.levels
               << ",\"shared_first_columns\":" << measured.first_columns;
@@ -271,7 +304,7 @@ void print_fold_counts(const sparkpq::shielded::v7::FoldMeasurement& measured) {
 
 void print_stats(const transfer::Transfer& tx,const transfer::Stats& stats,size_t frame_size
 #ifdef SPARKPQ_TRANSFER_V7
-                 ,const sparkpq::shielded::v7::FoldMeasurement& measured
+                 ,const Measurement& measured
 #endif
                  ) {
     const auto sum=[](const auto& bodies) {
@@ -313,13 +346,13 @@ int run(int argc,char** argv) {
         return 0;
     }
     const auto k=bench_depth(argc,argv);
-    if (((mode=="draft" || mode=="review") && argc==13) || (mode=="sign" && argc==14)) {
+    if (((mode=="draft" || mode=="review") && argc==13+int(fee_asset_args)) || (mode=="sign" && argc==14+int(fee_asset_args))) {
         const bool drafting=mode=="draft";
         Bytes random(draft_randomness_bytes);
         if (drafting)
             require(RAND_bytes(random.data(),static_cast<int>(random.size()))==1,"random generation failed");
         else
-            random=read_file(argv[12]);
+            random=read_file(argv[12+fee_asset_args]);
         auto p=read_plan(argv,random);
         std::optional<shield::scale::Population> population;
         if (k) population.emplace(p.suite,p.ledger,*k);
@@ -327,21 +360,27 @@ int run(int argc,char** argv) {
         const auto headers=population ? population->digest() : member::header_digest(p.ledger);
         const auto digest=transfer::intent(p.ctx,count,headers,p.tx);
         if (mode!="sign") {
-            if (drafting) create_file(argv[12],random);
+            if (drafting) create_file(argv[12+fee_asset_args],random);
             std::cout << hex(digest) << '\n';
         } else {
 #ifdef SPARKPQ_TRANSFER_V7
-            sparkpq::shielded::v7::FoldMeasurement measured;
+            Measurement measured;
 #endif
             transfer::Stats stats;
             if (population) {
-                auto ring=[&](const auto& ref,const auto& auth) {return population->ring(ref,auth);};
+                auto ring=[&](const auto& ref,const auto& auth) {
+#ifdef SPARKPQ_TRANSFER_V8
+                    return measured.wrap(population->ring(ref,auth));
+#else
+                    return population->ring(ref,auth);
+#endif
+                };
                 stats=transfer::prove_benchmark(p.suite,p.ctx,p.ledger,count,headers,ring,p.tx,p.witnesses,p.openings,p.devices);
             } else {
                 stats=transfer::prove(p.suite,p.ctx,p.ledger,p.tx,p.witnesses,p.openings,p.devices);
             }
             auto wire=transfer::encode(p.tx);
-            create_file(argv[13],wire);
+            create_file(argv[13+fee_asset_args],wire);
 #ifdef SPARKPQ_TRANSFER_V7
             print_stats(p.tx,stats,wire.size(),measured);
 #else
@@ -352,7 +391,11 @@ int run(int argc,char** argv) {
     }
     if (mode=="inspect" && argc==3 && !k) {
         const auto tx=transfer::decode(read_file(argv[2]));
-        std::cout << "{\"fee\":" << tx.fee << ",\"tags\":[";
+        std::cout << "{\"fee\":" << tx.fee;
+#ifdef SPARKPQ_TRANSFER_V8
+        std::cout << ",\"fee_asset\":" << unsigned(tx.fee_asset);
+#endif
+        std::cout << ",\"tags\":[";
         for (size_t i=0; i<tx.nullifiers.size(); ++i) {
             if (i) std::cout << ',';
 #ifdef SPARKPQ_TRANSFER_V6
@@ -365,7 +408,9 @@ int run(int argc,char** argv) {
 #ifdef SPARKPQ_TRANSFER_V6
         std::cout << ",\"note_bytes\":" << wallet::shielded_note_bytes
                   << ",\"public_tag_bytes\":" << sizeof(member::PackedTag)
-#ifdef SPARKPQ_TRANSFER_V7
+#ifdef SPARKPQ_TRANSFER_V8
+                  << ",\"membership_bytes\":[" << tx.membership.size()
+#elif defined(SPARKPQ_TRANSFER_V7)
                   << ",\"shared_membership_bytes\":" << tx.membership.size()
                   << ",\"membership_bytes\":[" << tx.membership.size()
 #else
@@ -384,13 +429,19 @@ int run(int argc,char** argv) {
         const auto ledger=read_ledger(argv[5]);
         if (k) {
 #ifdef SPARKPQ_TRANSFER_V7
-            sparkpq::shielded::v7::FoldMeasurement measured;
+            Measurement measured;
 #endif
             using Clock=std::chrono::steady_clock;
             const auto begin=Clock::now();
             shield::scale::Population population(suite,ledger,*k);
             const auto ready=Clock::now();
-            auto ring=[&](const auto& ref,const auto& auth) {return population.ring(ref,auth);};
+            auto ring=[&](const auto& ref,const auto& auth) {
+#ifdef SPARKPQ_TRANSFER_V8
+                return measured.wrap(population.ring(ref,auth));
+#else
+                return population.ring(ref,auth);
+#endif
+            };
             require(transfer::verify_benchmark(suite,ctx,population.size(),population.digest(),ring,tx),"benchmark transfer did not verify");
             const auto done=Clock::now();
             const std::chrono::duration<double,std::milli> setup=ready-begin, proof=done-ready;
@@ -404,7 +455,11 @@ int run(int argc,char** argv) {
         }
         return 0;
     }
+#ifdef SPARKPQ_TRANSFER_V8
+    throw std::runtime_error("expected draft/review/sign CHAIN ROOT PREVOUT FEE_ASSET FEE WALLET SLOT1 SLOT2 INDEX LEDGER OUTPUT_DIR PRIVATE_DRAFT [FRAME], approve DEVICE INTENT, or verify CHAIN ROOT PREVOUT LEDGER FRAME");
+#else
     throw std::runtime_error("expected draft/sign CHAIN ROOT PREVOUT FEE WALLET SLOT1 SLOT2 I,J,K LEDGER OUTPUT_DIR PRIVATE_DRAFT [FRAME], approve DEVICE INTENT, or verify CHAIN ROOT PREVOUT LEDGER FRAME");
+#endif
 }
 } // namespace
 

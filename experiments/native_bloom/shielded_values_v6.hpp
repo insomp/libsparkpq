@@ -23,6 +23,7 @@ struct Opening {
 using Commitments = std::array<Commitment,7>;
 using Openings = std::array<Opening,7>;
 Commitment commit(const Opening&);
+const bloom::Poly& amount_generator(size_t row,size_t asset);
 const bloom::PolyVec& blind_generators(size_t row);
 
 // The first three commitments are refreshed inputs, followed by four outputs.
